@@ -145,17 +145,6 @@ function rankTier(index) {
 
 const MEDALS = ['🥇', '🥈', '🥉'];
 
-// Apelido de 1-2 letras ou só símbolo (ex.: "s", "☦") não identifica
-// ninguém no rank: nesses casos usa o nome global/usuário da conta.
-function readableName(member, user) {
-    const display = member?.displayName?.trim();
-    if (display && display.length >= 3 && /[\p{L}\p{N}]/u.test(display)) {
-        return display;
-    }
-    return user?.globalName || user?.username || display
-        || (user ? `<@${user.id}>` : 'desconhecido');
-}
-
 // Embed no estilo da referência: posição, membro, etiqueta do cargo
 // (@Champion/@Top 3/@Veteran) e pontos (minutos em call) à direita,
 // com o resumo dos cargos embaixo, igual à coluna lateral da imagem.
@@ -165,7 +154,7 @@ async function rankEmbed(client, guildId) {
     const names = await Promise.all(rows.map(async row => {
         const member = guild?.members?.cache?.get(row.user_id)
             ?? await guild?.members?.fetch(row.user_id).catch(() => null);
-        return readableName(member, member?.user ?? { id: row.user_id });
+        return member?.displayName ?? `<@${row.user_id}>`;
     }));
     const points = seconds => Math.floor(seconds / 60)
         .toLocaleString('pt-BR');
@@ -429,7 +418,7 @@ function registerCommands(client) {
                     `).all(guild, target.id).map(r => r.day);
                     const card = await renderRankCardGif({
                         userId: target.id,
-                        displayName: readableName(member, target),
+                        displayName: member?.displayName ?? target.username,
                         avatarUrl: target.displayAvatarURL({ size: 256, extension: 'png' }),
                         seconds: totals.get(target.id) ?? 0,
                         rank: position >= 0 ? position + 1 : sorted.length + 1,
