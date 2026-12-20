@@ -92,6 +92,11 @@ const linkCommands = [
 // Sem canal informado, o /config procura sozinho um canal de texto
 // restrito chamado log/logs/auditoria que o bot consiga usar.
 function findLogChannel(guild, botUser) {
+    const configuredId = process.env.LOG_CHANNEL_ID?.trim();
+    if (configuredId) {
+        const configured = guild.channels.cache.get(configuredId);
+        if (configured) return configured;
+    }
     const wanted = ['log', 'logs', 'auditoria', 'audit', 'gael-log', 'gael-logs'];
     const normalize = name => name.toLowerCase()
         .normalize('NFD').replace(/[\u0300-\u036f]/g, '')
@@ -269,44 +274,11 @@ function registerLink(client) {
                     const embed = new EmbedBuilder()
                         .setColor(COLOR)
                         .setTitle('✅ Gael configurado e online')
-                        .setDescription(
-                            'Auditoria administrativa autorizada pelo proprietário. '
-                            + 'Os eventos abaixo serão registrados neste canal:'
-                        )
-                        .addFields(
-                            {
-                                name: 'Canal',
-                                value: `${channel}`
-                            },
-                            {
-                                name: 'Categorias registradas',
-                                value: categoriesField(selected)
-                            },
-                            {
-                                name: 'Retenção dos registros',
-                                value: `${retentionDays} dias (expurgo automático)`
-                            },
-                            {
-                                name: 'Relatórios externos agregados',
-                                value: reportsNote
-                            },
-                            {
-                                name: 'Compartilhamento',
-                                value: 'Registros individuais permanecem neste servidor.'
-                            },
-                            {
-                                name: 'Privacidade',
-                                value: 'Sem conteúdo de mensagens, sem DMs, '
-                                    + 'sem gravação de áudio. Responsáveis só '
-                                    + 'são nomeados quando confirmados pelos '
-                                    + 'Audit Logs do Discord. Membros podem '
-                                    + 'consultar o que é registrado com /auditinfo.'
-                            }
-                        )
                         .setTimestamp()
-                        .setFooter({
-                            text: 'Gael • Auditoria'
-                        });
+                        .setFooter({ text: 'Gael' });
+                    if (reportsRequested && !reportsEnabled) {
+                        embed.setDescription(reportsNote);
+                    }
 
                     await channel.send({
                         embeds: [embed],
