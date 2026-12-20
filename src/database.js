@@ -1,9 +1,16 @@
 const Database = require('better-sqlite3');
 const fs = require('fs');
+const path = require('path');
 
-fs.mkdirSync('data', { recursive: true });
+// DATABASE_PATH permite apontar para um volume/pasta persistente na
+// hospedagem (ex.: /data/gael.db). Sem a variável, mantém o padrão antigo.
+const databasePath = process.env.DATABASE_PATH || 'data/gael.db';
 
-const db = new Database('data/gael.db');
+if (databasePath !== ':memory:') {
+    fs.mkdirSync(path.dirname(path.resolve(databasePath)), { recursive: true });
+}
+
+const db = new Database(databasePath);
 
 db.pragma('journal_mode = WAL');
 db.pragma('busy_timeout = 5000');
@@ -43,6 +50,53 @@ db.exec(`
         authorized_at INTEGER NOT NULL,
         enabled INTEGER DEFAULT 0
     );
+
+    CREATE TABLE IF NOT EXISTS audit_events (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        guild_id TEXT NOT NULL,
+        category TEXT NOT NULL,
+        event TEXT NOT NULL,
+        actor_id TEXT,
+        target_id TEXT,
+        channel_id TEXT,
+        summary TEXT NOT NULL,
+        metadata TEXT,
+        created_at INTEGER NOT NULL,
+        expires_at INTEGER NOT NULL
+    );
+
+    CREATE INDEX IF NOT EXISTS audit_events_expires
+        ON audit_events (expires_at);
+    CREATE INDEX IF NOT EXISTS audit_events_guild_created
+        ON audit_events (guild_id, created_at);
 `);
+
+// Migração compatível: bancos criados pela versão anterior não têm as
+// colunas por categoria. Adiciona as que faltarem sem apagar nada.
+const auditColumns = {
+    members_enabled: 'INTEGER DEFAULT 0',
+    messages_enabled: 'INTEGER DEFAULT 0',
+    channels_enabled: 'INTEGER DEFAULT 0',
+    roles_enabled: 'INTEGER DEFAULT 0',
+    reports_enabled: 'INTEGER DEFAULT 0',
+    retention_days: 'INTEGER DEFAULT 30'
+};
+
+const existingColumns = new Set(
+    db.pragma('table_info(audit_settings)').map(column => column.name)
+);
+
+for (const [name, definition] of Object.entries(auditColumns)) {
+    if (!existingColumns.has(name)) {
+        db.exec(`ALTER TABLE audit_settings ADD COLUMN ${name} ${definition}`);
+        if (name === 'members_enabled') {
+            // O antigo toggle "moderacao" cobria eventos de membros.
+            db.exec(`
+                UPDATE audit_settings
+                SET members_enabled = moderation_enabled
+            `);
+        }
+    }
+}
 
 module.exports = db;

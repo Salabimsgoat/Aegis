@@ -1,4 +1,5 @@
 const db = require('./database');
+const { logVoiceTransition } = require('./audit/voice');
 
 const sessions = new Map();
 const SAVE_INTERVAL = 60 * 1000;
@@ -32,6 +33,19 @@ function eligible(state) {
         allowedChannel.get(state.guild.id, state.channelId) &&
         optedIn.get(state.guild.id, state.id)
     );
+}
+
+function newSession(state, announced) {
+    return {
+        guildId: state.guild.id,
+        userId: state.id,
+        channelId: state.channelId,
+        // start = último flush para voice_stats; joinedAt = início da
+        // sessão neste canal, para a duração no log de auditoria.
+        start: Date.now(),
+        joinedAt: Date.now(),
+        announced
+    };
 }
 
 function flushSession(key, state) {
@@ -71,11 +85,9 @@ function syncSessions(client) {
             }
 
             if (!sessions.has(key)) {
-                sessions.set(key, {
-                    guildId: guild.id,
-                    userId: state.id,
-                    start: Date.now()
-                });
+                // Já estava no canal quando o bot ligou: conta para o
+                // ranking, mas não gera log de "entrada" retroativo.
+                sessions.set(key, newSession(state, false));
             }
         }
     }
@@ -115,16 +127,34 @@ function registerVoice(client) {
 
         try {
             const key = `${newState.guild.id}:${newState.id}`;
+            const session = sessions.get(key);
+            const wasEligible = eligible(oldState);
+            const isEligible = eligible(newState);
+            const durationSeconds = session
+                ? (Date.now() - session.joinedAt) / 1000
+                : null;
 
             flushSession(key, oldState);
             sessions.delete(key);
 
-            if (eligible(newState)) {
-                sessions.set(key, {
-                    guildId: newState.guild.id,
+            if (isEligible) {
+                sessions.set(key, newSession(newState, true));
+            }
+
+            // Log de auditoria só de participantes voluntários em
+            // canais autorizados (mesma elegibilidade do ranking).
+            if (wasEligible || isEligible) {
+                logVoiceTransition(client, {
+                    guild: newState.guild,
                     userId: newState.id,
-                    start: Date.now()
-                });
+                    userTag: newState.member?.user?.tag
+                        ?? oldState.member?.user?.tag,
+                    fromChannel: wasEligible ? oldState.channel : null,
+                    toChannel: isEligible ? newState.channel : null,
+                    durationSeconds: wasEligible ? durationSeconds : null
+                }).catch(error =>
+                    console.error('[AUDIT:voice]', error.message)
+                );
             }
         } catch (error) {
             console.error('[VOICE]', error.message);

@@ -3,6 +3,7 @@ require('dotenv').config();
 const {
     Client,
     GatewayIntentBits,
+    Partials,
     ActivityType,
     OAuth2Scopes,
     PermissionFlagsBits
@@ -33,10 +34,27 @@ const {
     stopAutomatic
 } = require('./automatic');
 
+const {
+    registerAudit,
+    startRetentionJob,
+    stopRetentionJob
+} = require('./audit');
+
+// Sem MessageContent de propósito: a auditoria de mensagens registra só
+// metadados (canal, autor, horário, quantidade), nunca o conteúdo.
 const client = new Client({
     intents: [
         GatewayIntentBits.Guilds,
-        GatewayIntentBits.GuildVoiceStates
+        GatewayIntentBits.GuildMembers,
+        GatewayIntentBits.GuildMessages,
+        GatewayIntentBits.GuildVoiceStates,
+        GatewayIntentBits.GuildModeration
+    ],
+    partials: [
+        Partials.Message,
+        Partials.Channel,
+        Partials.GuildMember,
+        Partials.User
     ]
 });
 
@@ -45,6 +63,7 @@ let shuttingDown = false;
 registerVoice(client);
 registerCommands(client);
 registerLink(client);
+registerAudit(client);
 
 async function setupGuild(guild) {
     try {
@@ -92,7 +111,9 @@ client.once('clientReady', async () => {
         permissions: [
             PermissionFlagsBits.ViewChannel,
             PermissionFlagsBits.SendMessages,
-            PermissionFlagsBits.EmbedLinks
+            PermissionFlagsBits.EmbedLinks,
+            // Para confirmar responsáveis pelos Audit Logs do Discord.
+            PermissionFlagsBits.ViewAuditLog
         ]
     });
 
@@ -107,6 +128,7 @@ client.once('clientReady', async () => {
 
     if (!shuttingDown) {
         startAutomatic(client);
+        startRetentionJob();
     }
 
     console.log('[OK] Gael operacional.');
@@ -133,6 +155,7 @@ async function shutdown() {
 
     try {
         stopAutomatic();
+        stopRetentionJob();
 
         if (client.isReady()) {
             stopVoice(client);

@@ -6,6 +6,7 @@ const {
 } = require('discord.js');
 
 const db = require('./database');
+const { CATEGORIES, settingsFor, activeCategories } = require('./audit/core');
 
 const commands = [
     new SlashCommandBuilder()
@@ -172,11 +173,38 @@ function registerCommands(client) {
                     });
                 }
 
-                case 'auditinfo':
+                case 'auditinfo': {
+                    const settings = settingsFor(guild);
+                    const active = activeCategories(settings);
+                    const lines = [
+                        '**O que o Gael registra neste servidor**',
+                        ''
+                    ];
+                    if (active.length) {
+                        for (const key of active) {
+                            lines.push(
+                                `• **${CATEGORIES[key].label}** — ${CATEGORIES[key].description}`
+                            );
+                        }
+                        lines.push(
+                            '',
+                            `Os registros ficam num canal administrativo restrito deste servidor por ${settings.retention_days ?? 30} dias e depois são apagados automaticamente.`
+                        );
+                    } else {
+                        lines.push(
+                            'Nenhuma categoria de auditoria está ativa neste servidor no momento.'
+                        );
+                    }
+                    lines.push(
+                        '',
+                        'O conteúdo das mensagens nunca é arquivado, DMs nunca são registradas e não há gravação de áudio. '
+                        + 'O ranking de voz só conta participantes voluntários (/participar) em canais autorizados; use /sairranking para sair e apagar suas estatísticas.'
+                    );
                     return i.reply({
-                        content: 'O Gael contabiliza o tempo em canais públicos autorizados dos membros que escolheram participar. Não grava áudio nem conversas. Use /sairranking para remover seus dados.',
+                        content: lines.join('\n'),
                         ephemeral: true
                     });
+                }
             }
         } catch (error) {
             console.error(error.message);
