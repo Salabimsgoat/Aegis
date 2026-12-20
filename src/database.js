@@ -126,4 +126,49 @@ for (const [name, definition] of Object.entries(auditColumns)) {
     }
 }
 
+
+// Correção única de tempos do rank pedida pelo administrador Yuri em
+// 2026-12-20: antes de o rank funcionar, a galera já estava em call.
+// Tempos reais informados por ele (com provas dos logs da Aurora):
+// trio misty/sa(i)s minerais/retromatico = 3h20; duo salabim/mimas
+// = 27h26, medidos às 13:09 -03. Aplica uma vez só (marcador abaixo)
+// e soma o tempo decorrido desde a medição, pois seguiam em call.
+db.exec(`
+    CREATE TABLE IF NOT EXISTS rank_corrections (
+        id TEXT PRIMARY KEY,
+        applied_at INTEGER NOT NULL
+    );
+`);
+const correctionId = 'tempos-reais-2026-12-20';
+if (!db.prepare('SELECT 1 FROM rank_corrections WHERE id = ?')
+    .get(correctionId)) {
+    const guildId = '1583160981956202627';
+    const measuredAt = 1797782956; // 2026-12-20 13:09:16 -03
+    const elapsed = Math.min(
+        Math.max(Math.floor(Date.now() / 1000) - measuredAt, 0),
+        24 * 3600
+    );
+    const targets = [
+        ['1524775374809202819', 27 * 3600 + 26 * 60], // salabim
+        ['1509917907822317702', 27 * 3600 + 26 * 60], // mimas
+        ['1560841046298984559', 3 * 3600 + 20 * 60],  // misty
+        ['1546957428413694024', 3 * 3600 + 20 * 60],  // sa(i)s minerais
+        ['523489832794587138', 3 * 3600 + 20 * 60]    // retromatico
+    ];
+    const setTotal = db.prepare(`
+        INSERT INTO voice_stats (guild_id, user_id, total_seconds)
+        VALUES (?, ?, ?)
+        ON CONFLICT(guild_id, user_id)
+        DO UPDATE SET total_seconds = excluded.total_seconds
+    `);
+    db.transaction(() => {
+        for (const [userId, seconds] of targets) {
+            setTotal.run(guildId, userId, seconds + elapsed);
+        }
+        db.prepare('INSERT INTO rank_corrections VALUES (?, ?)')
+            .run(correctionId, Date.now());
+    })();
+    console.log('[OK] Tempos reais do rank aplicados (correção única).');
+}
+
 module.exports = db;
