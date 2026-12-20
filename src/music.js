@@ -149,11 +149,114 @@ function runYtDlp(args, timeoutMs = 45000) {
     });
 }
 
+const searchResultCache = new Map();
+
+function parseDurationText(text) {
+    if (!text) return 0;
+    return text.split(':').reduce((acc, part) => acc * 60 + Number(part), 0);
+}
+
+// Busca direto na página de resultados do YouTube: ~1s, sem abrir o
+// yt-dlp (que demora segundos só para iniciar na hospedagem).
+async function searchTracks(query) {
+    const key = query.trim().toLowerCase();
+    const cached = searchResultCache.get(key);
+    if (cached && Date.now() - cached.at < 5 * 60 * 1000) {
+        return cached.results;
+    }
+    let results = [];
+    try {
+        const response = await fetch(
+            'https://www.youtube.com/results?search_query='
+            + encodeURIComponent(query),
+            { headers: {
+                'user-agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)',
+                'accept-language': 'pt-BR,pt;q=0.9'
+            } });
+        const html = await response.text();
+        const match = html.match(/var ytInitialData = (\{.*?\});<\/script>/s);
+        if (match) {
+            const data = JSON.parse(match[1]);
+            const seen = new Set();
+            const walk = node => {
+                if (!node || typeof node !== 'object' || results.length >= 12) return;
+                const video = node.videoRenderer;
+                if (video?.videoId && !seen.has(video.videoId)) {
+                    seen.add(video.videoId);
+                    results.push({
+                        title: video.title?.runs?.map(r => r.text).join('')
+                            || 'Sem título',
+                        url: `https://www.youtube.com/watch?v=${video.videoId}`,
+                        duration: parseDurationText(
+                            video.lengthText?.simpleText),
+                        uploader: video.ownerText?.runs?.[0]?.text || '',
+                        thumbnail:
+                            `https://i.ytimg.com/vi/${video.videoId}/hqdefault.jpg`
+                    });
+                }
+                for (const value of Object.values(node)) walk(value);
+            };
+            walk(data);
+        }
+    } catch (error) {
+        console.error('[MUSIC] busca rápida falhou:', error.message);
+    }
+    if (!results.length) {
+        const stdout = await runYtDlp([
+            '--flat-playlist', '--no-warnings', '--no-playlist',
+            '--socket-timeout', '10', '-j', `ytsearch12:${query}`
+        ]);
+        results = stdout.trim().split('\n').filter(Boolean).map(line => {
+            const info = JSON.parse(line);
+            return {
+                title: info.title || 'Sem título',
+                url: info.url?.startsWith('http')
+                    ? info.url
+                    : `https://www.youtube.com/watch?v=${info.id}`,
+                duration: info.duration || 0,
+                uploader: info.uploader || info.channel || '',
+                thumbnail: info.thumbnails?.[0]?.url || null
+            };
+        });
+    }
+    searchResultCache.set(key, { at: Date.now(), results });
+    if (searchResultCache.size > 100) {
+        searchResultCache.delete(searchResultCache.keys().next().value);
+    }
+    return results;
+}
+
 async function resolveTrack(query, requestedBy) {
     const isUrl = /^https?:\/\//i.test(query);
-    const target = isUrl ? query : `ytsearch1:${query}`;
+    if (!isUrl) {
+        const [first] = await searchTracks(query);
+        if (!first) throw new Error('Nenhuma música encontrada.');
+        return { ...first, requestedBy };
+    }
+    const videoId = query.match(
+        /(?:youtube\.com\/(?:watch\?v=|shorts\/)|youtu\.be\/)([\w-]{11})/)?.[1];
+    if (videoId) {
+        try {
+            const response = await fetch(
+                'https://www.youtube.com/oembed?format=json&url='
+                + encodeURIComponent(
+                    `https://www.youtube.com/watch?v=${videoId}`));
+            if (response.ok) {
+                const info = await response.json();
+                return {
+                    title: info.title || 'Sem título',
+                    url: `https://www.youtube.com/watch?v=${videoId}`,
+                    duration: 0,
+                    thumbnail: info.thumbnail_url
+                        || `https://i.ytimg.com/vi/${videoId}/hqdefault.jpg`,
+                    uploader: info.author_name || '',
+                    requestedBy
+                };
+            }
+        } catch { /* cai para o yt-dlp abaixo */ }
+    }
     const stdout = await runYtDlp([
-        '--no-playlist', '--no-warnings', '-j', target
+        '--no-playlist', '--no-warnings', '-j', query
     ]);
     const info = JSON.parse(stdout.trim().split('\n')[0]);
     return {
@@ -166,34 +269,24 @@ async function resolveTrack(query, requestedBy) {
     };
 }
 
-const searchResultCache = new Map();
+const streamUrlCache = new Map();
 
-async function searchTracks(query) {
-    const key = query.trim().toLowerCase();
-    const cached = searchResultCache.get(key);
-    if (cached && Date.now() - cached.at < 5 * 60 * 1000) {
-        return cached.results;
+async function streamUrlFor(url) {
+    const cached = streamUrlCache.get(url);
+    if (cached && Date.now() - cached.at < 30 * 60 * 1000) {
+        return cached.streamUrl;
     }
     const stdout = await runYtDlp([
-        '--flat-playlist', '--no-warnings', '--no-playlist',
-        '--socket-timeout', '10', '-j', `ytsearch12:${query}`
-    ]);
-    const results = stdout.trim().split('\n').filter(Boolean).map(line => {
-        const info = JSON.parse(line);
-        return {
-            title: info.title || 'Sem título',
-            url: info.url?.startsWith('http')
-                ? info.url
-                : `https://www.youtube.com/watch?v=${info.id}`,
-            duration: info.duration || 0,
-            uploader: info.uploader || info.channel || ''
-        };
-    });
-    searchResultCache.set(key, { at: Date.now(), results });
-    if (searchResultCache.size > 100) {
-        searchResultCache.delete(searchResultCache.keys().next().value);
+        '--no-playlist', '--no-warnings',
+        '-f', 'bestaudio[ext=m4a]/bestaudio/best', '-g', url
+    ], 30000);
+    const streamUrl = stdout.trim().split('\n')[0];
+    if (!streamUrl?.startsWith('http')) throw new Error('sem URL de stream');
+    streamUrlCache.set(url, { at: Date.now(), streamUrl });
+    if (streamUrlCache.size > 50) {
+        streamUrlCache.delete(streamUrlCache.keys().next().value);
     }
-    return results;
+    return streamUrl;
 }
 
 function getQueue(guildId) {
@@ -247,19 +340,38 @@ async function playNext(queue) {
     }
     clearTimeout(queue.idleTimer);
     try {
-        const bin = await ensureYtDlp();
-        const ytdlp = spawn(bin, [
-            '--no-playlist', '--no-warnings',
-            '-f', 'bestaudio/best', '-o', '-', queue.current.url
-        ], { stdio: ['ignore', 'pipe', 'ignore'] });
         const ffmpegPath = await ensureFfmpeg();
-        const ffmpeg = spawn(ffmpegPath, [
-            '-i', 'pipe:0', '-analyzeduration', '0', '-loglevel', 'error',
-            '-f', 's16le', '-ar', '48000', '-ac', '2', 'pipe:1'
-        ], { stdio: ['pipe', 'pipe', 'ignore'] });
-        ytdlp.stdout.pipe(ffmpeg.stdin);
-        ffmpeg.stdin.on('error', () => {});
-        queue.processes = [ytdlp, ffmpeg];
+        const streamUrl = await streamUrlFor(queue.current.url)
+            .catch(() => null);
+        let ffmpeg;
+        if (streamUrl) {
+            // ffmpeg lê direto da URL: sem baixar pelo yt-dlp no meio.
+            ffmpeg = spawn(ffmpegPath, [
+                '-reconnect', '1', '-reconnect_streamed', '1',
+                '-reconnect_delay_max', '5',
+                '-probesize', '32k', '-analyzeduration', '0',
+                '-i', streamUrl, '-loglevel', 'error',
+                '-f', 's16le', '-ar', '48000', '-ac', '2', 'pipe:1'
+            ], { stdio: ['ignore', 'pipe', 'ignore'] });
+            queue.processes = [ffmpeg];
+        } else {
+            const bin = await ensureYtDlp();
+            const ytdlp = spawn(bin, [
+                '--no-playlist', '--no-warnings',
+                '-f', 'bestaudio/best', '-o', '-', queue.current.url
+            ], { stdio: ['ignore', 'pipe', 'ignore'] });
+            ffmpeg = spawn(ffmpegPath, [
+                '-i', 'pipe:0', '-analyzeduration', '0', '-loglevel', 'error',
+                '-f', 's16le', '-ar', '48000', '-ac', '2', 'pipe:1'
+            ], { stdio: ['pipe', 'pipe', 'ignore'] });
+            ytdlp.stdout.pipe(ffmpeg.stdin);
+            ffmpeg.stdin.on('error', () => {});
+            queue.processes = [ytdlp, ffmpeg];
+        }
+        // Prefetch da próxima da fila enquanto esta toca.
+        if (queue.tracks[0]) {
+            streamUrlFor(queue.tracks[0].url).catch(() => {});
+        }
         const resource = createAudioResource(ffmpeg.stdout, {
             inputType: StreamType.Raw,
             inlineVolume: true
