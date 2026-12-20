@@ -10,8 +10,44 @@ const db = require('./database');
 const { CATEGORIES, settingsFor, activeCategories } = require('./audit/core');
 const { autoEnabled, syncSessions, liveSeconds } = require('./voice');
 const { renderRankCardGif, streakFromDays, todaySaoPaulo } = require('./rankcard');
+const music = require('./music');
 
 const commands = [
+    new SlashCommandBuilder()
+        .setName('tocar')
+        .setDescription('Tocar música na call: nome da música ou link')
+        .addStringOption(option =>
+            option.setName('musica')
+                .setDescription('Nome da música ou link do YouTube/SoundCloud')
+                .setRequired(true)
+        ),
+
+    new SlashCommandBuilder()
+        .setName('fila')
+        .setDescription('Ver a fila de músicas'),
+
+    new SlashCommandBuilder()
+        .setName('pular')
+        .setDescription('Pular para a próxima música'),
+
+    new SlashCommandBuilder()
+        .setName('pausar')
+        .setDescription('Pausar ou continuar a música'),
+
+    new SlashCommandBuilder()
+        .setName('parar')
+        .setDescription('Parar a música e sair da call'),
+
+    new SlashCommandBuilder()
+        .setName('volume')
+        .setDescription('Ajustar o volume da música (0 a 150)')
+        .addIntegerOption(option =>
+            option.setName('nivel')
+                .setDescription('Volume de 0 a 150')
+                .setMinValue(0).setMaxValue(150)
+                .setRequired(true)
+        ),
+
     new SlashCommandBuilder()
         .setName('ping')
         .setDescription('Ver latência do Gael'),
@@ -175,6 +211,9 @@ function registerCommands(client) {
         timer.unref?.();
     });
     client.on('interactionCreate', async i => {
+        if (i.isButton() && i.inGuild()) {
+            if (await music.handleButton(i).catch(() => false)) return;
+        }
         if (!i.isChatInputCommand() || !i.inGuild()) return;
 
         const guild = i.guildId;
@@ -182,6 +221,71 @@ function registerCommands(client) {
 
         try {
             switch (i.commandName) {
+                case 'tocar': {
+                    const voiceChannel = i.member.voice?.channel;
+                    if (!voiceChannel) {
+                        return i.reply({
+                            content: 'Entra numa call primeiro, aí eu toco lá.',
+                            ephemeral: true
+                        });
+                    }
+                    await i.deferReply();
+                    try {
+                        const { track, position } = await music.enqueue(
+                            i.guild, voiceChannel, i.channel,
+                            i.options.getString('musica'), user);
+                        if (position === 0) {
+                            return i.editReply(music.nowPlayingEmbed(guild)
+                                ?? `🎵 Tocando **${track.title}**`);
+                        }
+                        return i.editReply(
+                            `➕ **${track.title}** (${music.formatDuration(track.duration)}) entrou na fila na posição ${position}.`);
+                    } catch (error) {
+                        return i.editReply(
+                            `Não consegui achar/tocar isso: ${error.message}`);
+                    }
+                }
+
+                case 'fila': {
+                    const queue = music.getQueue(guild);
+                    if (!queue.current && !queue.tracks.length) {
+                        return i.reply('A fila está vazia. Usa `/tocar` pra começar.');
+                    }
+                    const lines = [];
+                    if (queue.current) {
+                        lines.push(`🎵 **Agora:** ${queue.current.title} (${music.formatDuration(queue.current.duration)})`);
+                    }
+                    queue.tracks.slice(0, 15).forEach((track, index) => {
+                        lines.push(`${index + 1}. ${track.title} (${music.formatDuration(track.duration)})`);
+                    });
+                    return i.reply(lines.join('\n'));
+                }
+
+                case 'pular':
+                    return i.reply(music.skip(guild)
+                        ? '⏭ Pulando...' : 'Não tem nada tocando.');
+
+                case 'pausar': {
+                    const queue = music.getQueue(guild);
+                    if (!queue.current) return i.reply('Não tem nada tocando.');
+                    if (queue.paused) {
+                        music.resume(guild);
+                        return i.reply('▶ Continuando.');
+                    }
+                    music.pause(guild);
+                    return i.reply('⏸ Pausado.');
+                }
+
+                case 'parar':
+                    music.stop(guild);
+                    return i.reply('⏹ Parado. Saí da call.');
+
+                case 'volume': {
+                    const level = music.setVolume(
+                        guild, i.options.getInteger('nivel'));
+                    return i.reply(`🔊 Volume em ${level}%.`);
+                }
+
                 case 'ping':
                     return i.reply(`🏓 ${client.ws.ping}ms`);
 

@@ -65,6 +65,7 @@ let shuttingDown = false;
 
 registerVoice(client);
 registerCommands(client);
+require('./music').registerMusic(client);
 registerLink(client);
 registerAudit(client);
 

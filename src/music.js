@@ -1,0 +1,392 @@
+// Música na call: busca automática no YouTube ou link direto
+// (YouTube, SoundCloud e outros suportados pelo yt-dlp), fila,
+// controles e ponte de estado/controle com o dashboard do painel.
+const fs = require('fs');
+const path = require('path');
+const { spawn, execFile } = require('child_process');
+const {
+    joinVoiceChannel,
+    createAudioPlayer,
+    createAudioResource,
+    AudioPlayerStatus,
+    VoiceConnectionStatus,
+    entersState,
+    StreamType
+} = require('@discordjs/voice');
+const {
+    EmbedBuilder,
+    ActionRowBuilder,
+    ButtonBuilder,
+    ButtonStyle
+} = require('discord.js');
+
+const DATA_DIR = path.join(__dirname, '..', 'data');
+const YTDLP_PATH = path.join(DATA_DIR, 'bin', 'yt-dlp');
+const queues = new Map();
+let clientRef = null;
+let publishTimer = null;
+
+function formatDuration(seconds) {
+    if (!seconds) return 'ao vivo';
+    const m = Math.floor(seconds / 60);
+    const s = Math.floor(seconds % 60);
+    return `${m}:${String(s).padStart(2, '0')}`;
+}
+
+async function ensureYtDlp() {
+    if (fs.existsSync(YTDLP_PATH)) return YTDLP_PATH;
+    fs.mkdirSync(path.dirname(YTDLP_PATH), { recursive: true });
+    const response = await fetch(
+        'https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp_linux');
+    if (!response.ok) throw new Error('Não consegui baixar o yt-dlp.');
+    fs.writeFileSync(YTDLP_PATH, Buffer.from(await response.arrayBuffer()));
+    fs.chmodSync(YTDLP_PATH, 0o755);
+    return YTDLP_PATH;
+}
+
+function runYtDlp(args, timeoutMs = 45000) {
+    return new Promise(async (resolve, reject) => {
+        const bin = await ensureYtDlp().catch(reject);
+        if (!bin) return;
+        execFile(bin, args, { timeout: timeoutMs, maxBuffer: 8 * 1024 * 1024 },
+            (error, stdout, stderr) => {
+                if (error) {
+                    const detail = String(stderr || error.message)
+                        .split('\n').filter(Boolean).slice(-1)[0] || '';
+                    reject(new Error(detail.replace(/^ERROR:\s*/, '')));
+                } else resolve(stdout);
+            });
+    });
+}
+
+async function resolveTrack(query, requestedBy) {
+    const isUrl = /^https?:\/\//i.test(query);
+    const target = isUrl ? query : `ytsearch1:${query}`;
+    const stdout = await runYtDlp([
+        '--no-playlist', '--no-warnings', '-j', target
+    ]);
+    const info = JSON.parse(stdout.trim().split('\n')[0]);
+    return {
+        title: info.title || 'Sem título',
+        url: info.webpage_url || query,
+        duration: info.duration || 0,
+        thumbnail: info.thumbnail || null,
+        uploader: info.uploader || info.channel || '',
+        requestedBy
+    };
+}
+
+function getQueue(guildId) {
+    if (!queues.has(guildId)) {
+        const player = createAudioPlayer();
+        const queue = {
+            guildId,
+            tracks: [],
+            current: null,
+            connection: null,
+            player,
+            volume: 0.8,
+            paused: false,
+            textChannelId: null,
+            voiceChannelId: null,
+            startedAt: null,
+            idleTimer: null,
+            processes: []
+        };
+        player.on(AudioPlayerStatus.Idle, () => playNext(queue));
+        player.on('error', error => {
+            console.error('[MUSIC]', error.message);
+            playNext(queue);
+        });
+        queues.set(guildId, queue);
+    }
+    return queues.get(guildId);
+}
+
+function killProcesses(queue) {
+    for (const proc of queue.processes) {
+        try { proc.kill('SIGKILL'); } catch { /* já morreu */ }
+    }
+    queue.processes = [];
+}
+
+async function playNext(queue) {
+    killProcesses(queue);
+    queue.current = queue.tracks.shift() || null;
+    queue.paused = false;
+    if (!queue.current) {
+        queue.startedAt = null;
+        scheduleIdleDisconnect(queue);
+        publishState();
+        return;
+    }
+    clearTimeout(queue.idleTimer);
+    try {
+        const bin = await ensureYtDlp();
+        const ytdlp = spawn(bin, [
+            '--no-playlist', '--no-warnings',
+            '-f', 'bestaudio/best', '-o', '-', queue.current.url
+        ], { stdio: ['ignore', 'pipe', 'ignore'] });
+        const ffmpegPath = require('ffmpeg-static');
+        const ffmpeg = spawn(ffmpegPath, [
+            '-i', 'pipe:0', '-analyzeduration', '0', '-loglevel', 'error',
+            '-f', 's16le', '-ar', '48000', '-ac', '2', 'pipe:1'
+        ], { stdio: ['pipe', 'pipe', 'ignore'] });
+        ytdlp.stdout.pipe(ffmpeg.stdin);
+        ffmpeg.stdin.on('error', () => {});
+        queue.processes = [ytdlp, ffmpeg];
+        const resource = createAudioResource(ffmpeg.stdout, {
+            inputType: StreamType.Raw,
+            inlineVolume: true
+        });
+        resource.volume.setVolume(queue.volume);
+        queue.resource = resource;
+        queue.startedAt = Date.now();
+        queue.player.play(resource);
+    } catch (error) {
+        console.error('[MUSIC]', error.message);
+        queue.current = null;
+        playNext(queue);
+        return;
+    }
+    publishState();
+}
+
+function scheduleIdleDisconnect(queue) {
+    clearTimeout(queue.idleTimer);
+    queue.idleTimer = setTimeout(() => {
+        if (!queue.current && queue.connection) {
+            queue.connection.destroy();
+            queue.connection = null;
+            queue.voiceChannelId = null;
+            publishState();
+        }
+    }, 5 * 60 * 1000);
+}
+
+async function enqueue(guild, voiceChannel, textChannel, query, requestedBy) {
+    const track = await resolveTrack(query, requestedBy);
+    const queue = getQueue(guild.id);
+    queue.textChannelId = textChannel?.id ?? queue.textChannelId;
+    if (!queue.connection) {
+        queue.connection = joinVoiceChannel({
+            channelId: voiceChannel.id,
+            guildId: guild.id,
+            adapterCreator: guild.voiceAdapterCreator,
+            selfDeaf: true
+        });
+        queue.voiceChannelId = voiceChannel.id;
+        queue.connection.subscribe(queue.player);
+        queue.connection.on(VoiceConnectionStatus.Disconnected, async () => {
+            try {
+                await Promise.race([
+                    entersState(queue.connection,
+                        VoiceConnectionStatus.Signalling, 5000),
+                    entersState(queue.connection,
+                        VoiceConnectionStatus.Connecting, 5000)
+                ]);
+            } catch {
+                queue.connection?.destroy();
+                queue.connection = null;
+                queue.voiceChannelId = null;
+                publishState();
+            }
+        });
+    }
+    queue.tracks.push(track);
+    if (!queue.current) await playNext(queue);
+    else publishState();
+    return { track, position: queue.current === track ? 0 : queue.tracks.length };
+}
+
+function skip(guildId) {
+    const queue = getQueue(guildId);
+    if (!queue.current) return false;
+    queue.player.stop(true);
+    return true;
+}
+
+function pause(guildId) {
+    const queue = getQueue(guildId);
+    if (!queue.current) return false;
+    queue.paused = queue.player.pause();
+    publishState();
+    return queue.paused;
+}
+
+function resume(guildId) {
+    const queue = getQueue(guildId);
+    queue.paused = !queue.player.unpause();
+    publishState();
+    return !queue.paused;
+}
+
+function stop(guildId) {
+    const queue = getQueue(guildId);
+    queue.tracks = [];
+    queue.current = null;
+    killProcesses(queue);
+    queue.player.stop(true);
+    queue.connection?.destroy();
+    queue.connection = null;
+    queue.voiceChannelId = null;
+    publishState();
+}
+
+function setVolume(guildId, percent) {
+    const queue = getQueue(guildId);
+    queue.volume = Math.min(1.5, Math.max(0, percent / 100));
+    queue.resource?.volume?.setVolume(queue.volume);
+    publishState();
+    return Math.round(queue.volume * 100);
+}
+
+function stateSnapshot() {
+    return [...queues.values()].map(queue => ({
+        guildId: queue.guildId,
+        voiceChannelId: queue.voiceChannelId,
+        paused: queue.paused,
+        volume: Math.round(queue.volume * 100),
+        startedAt: queue.startedAt,
+        current: queue.current,
+        queue: queue.tracks.slice(0, 20)
+    }));
+}
+
+// Ponte com o dashboard: o estado vai numa mensagem editável no canal
+// de relatórios do Aegis; o painel lê essa mensagem e manda comandos
+// de controle pelo mesmo canal (com o token do bot).
+const STATE_MARKER = 'GAEL_MUSIC_STATE';
+const CONTROL_MARKER = 'GAEL_MUSIC_CONTROL';
+let stateMessage = null;
+
+async function publishState() {
+    if (!clientRef) return;
+    clearTimeout(publishTimer);
+    publishTimer = setTimeout(async () => {
+        try {
+            const channelId = process.env.DESTINATION_CHANNEL_ID;
+            if (!channelId) return;
+            const channel = await clientRef.channels.fetch(channelId)
+                .catch(() => null);
+            if (!channel?.isTextBased()) return;
+            const payload = `${STATE_MARKER}\n\`\`\`json\n`
+                + `${JSON.stringify(stateSnapshot())}\n\`\`\``;
+            if (!stateMessage) {
+                const messages = await channel.messages.fetch({ limit: 50 });
+                stateMessage = messages.find(m =>
+                    m.author.id === clientRef.user.id
+                    && m.content.startsWith(STATE_MARKER)) || null;
+            }
+            if (stateMessage) {
+                await stateMessage.edit(payload).catch(async () => {
+                    stateMessage = await channel.send(payload);
+                });
+            } else {
+                stateMessage = await channel.send(payload);
+            }
+        } catch (error) {
+            console.error('[MUSIC] estado:', error.message);
+        }
+    }, 800);
+}
+
+async function handleControlMessage(message) {
+    if (!message.content.startsWith(CONTROL_MARKER)) return false;
+    try {
+        const command = JSON.parse(
+            message.content.slice(CONTROL_MARKER.length).trim());
+        const guild = clientRef.guilds.cache.get(command.guildId);
+        if (!guild) return true;
+        if (command.action === 'play' && command.query) {
+            const voiceChannel = guild.channels.cache.get(command.voiceChannelId)
+                || guild.channels.cache.find(c => c.isVoiceBased()
+                    && c.members?.has(command.requestedBy));
+            if (voiceChannel) {
+                await enqueue(guild, voiceChannel, null,
+                    command.query, command.requestedBy || 'dashboard');
+            }
+        } else if (command.action === 'skip') skip(command.guildId);
+        else if (command.action === 'pause') pause(command.guildId);
+        else if (command.action === 'resume') resume(command.guildId);
+        else if (command.action === 'stop') stop(command.guildId);
+        else if (command.action === 'volume') {
+            setVolume(command.guildId, Number(command.volume) || 80);
+        }
+    } catch (error) {
+        console.error('[MUSIC] controle:', error.message);
+    }
+    await message.delete().catch(() => {});
+    publishState();
+    return true;
+}
+
+function nowPlayingEmbed(guildId) {
+    const queue = getQueue(guildId);
+    if (!queue.current) return null;
+    const embed = new EmbedBuilder()
+        .setColor('#7B61FF')
+        .setAuthor({ name: queue.paused ? '⏸ Pausado' : '🎵 Tocando agora' })
+        .setTitle(queue.current.title)
+        .setURL(queue.current.url)
+        .addFields(
+            { name: 'Duração', value: formatDuration(queue.current.duration), inline: true },
+            { name: 'Pedido por', value: `<@${queue.current.requestedBy}>`, inline: true },
+            { name: 'Na fila', value: String(queue.tracks.length), inline: true }
+        );
+    if (queue.current.thumbnail) embed.setThumbnail(queue.current.thumbnail);
+    const row = new ActionRowBuilder().addComponents(
+        new ButtonBuilder().setCustomId('music:pause')
+            .setLabel(queue.paused ? '▶ Continuar' : '⏸ Pausar')
+            .setStyle(ButtonStyle.Secondary),
+        new ButtonBuilder().setCustomId('music:skip')
+            .setLabel('⏭ Pular').setStyle(ButtonStyle.Secondary),
+        new ButtonBuilder().setCustomId('music:stop')
+            .setLabel('⏹ Parar').setStyle(ButtonStyle.Danger)
+    );
+    return { embeds: [embed], components: [row] };
+}
+
+async function handleButton(interaction) {
+    if (!interaction.customId.startsWith('music:')) return false;
+    const action = interaction.customId.split(':')[1];
+    if (action === 'pause') {
+        const queue = getQueue(interaction.guildId);
+        if (queue.paused) resume(interaction.guildId);
+        else pause(interaction.guildId);
+    } else if (action === 'skip') skip(interaction.guildId);
+    else if (action === 'stop') stop(interaction.guildId);
+    const payload = nowPlayingEmbed(interaction.guildId);
+    if (payload) await interaction.update(payload).catch(() => {});
+    else {
+        await interaction.update({
+            content: '⏹ Música parada.', embeds: [], components: []
+        }).catch(() => {});
+    }
+    return true;
+}
+
+function registerMusic(client) {
+    clientRef = client;
+    client.on('messageCreate', message => {
+        if (message.author.id === client.user?.id) {
+            handleControlMessage(message).catch(() => {});
+        }
+    });
+    client.once('ready', () => publishState());
+}
+
+module.exports = {
+    registerMusic,
+    enqueue,
+    skip,
+    pause,
+    resume,
+    stop,
+    setVolume,
+    getQueue,
+    nowPlayingEmbed,
+    handleButton,
+    formatDuration,
+    resolveTrack
+};
