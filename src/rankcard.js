@@ -275,7 +275,22 @@ async function renderRankCardGif(data) {
     }
     const frames = 24;
     const gif = GIFEncoder();
-    let palette = null;
+    // Paleta tirada de um frame com a barra de XP cheia: se fosse do
+    // primeiro frame (barra vazia), a cor temática da barra nem
+    // entrava na paleta e ela saía com a cor errada.
+    const paletteCanvas = await renderRankCard({
+        ...data,
+        avatarImage,
+        backgroundImage: backgroundFrames[0] ?? null,
+        colors,
+        animation: 1,
+        shine: 0.5,
+        pulse: 1
+    });
+    const paletteCtx = paletteCanvas.getContext('2d');
+    const { data: palettePixels } = paletteCtx.getImageData(
+        0, 0, paletteCanvas.width, paletteCanvas.height);
+    const palette = quantize(palettePixels, 256, { format: 'rgba4444' });
     for (let frame = 0; frame < frames; frame++) {
         const t = frame / (frames - 1);
         const ease = 1 - Math.pow(1 - Math.min(1, t * 1.6), 3);
@@ -293,9 +308,6 @@ async function renderRankCardGif(data) {
         const ctx = canvas.getContext('2d');
         const { data: pixels, width, height } =
             ctx.getImageData(0, 0, canvas.width, canvas.height);
-        // Paleta calculada uma vez no primeiro frame e reusada:
-        // quantizar todo frame era a parte mais lenta.
-        if (!palette) palette = quantize(pixels, 256, { format: 'rgba4444' });
         const index = applyPalette(pixels, palette, 'rgba4444');
         gif.writeFrame(index, width, height, {
             palette: frame === 0 ? palette : undefined,
