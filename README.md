@@ -30,6 +30,8 @@ pelos **Audit Logs do Discord**; sem confirmação, o log diz
 
 ## Configuração
 
+Basta o proprietário do servidor de origem rodar **`/config`** sem nenhuma opção: o bot procura um canal administrativo restrito chamado `#log`, liga todas as categorias, ativa os relatórios agregados e usa retenção de 30 dias. As opções do comando existem só para quem quiser personalizar (outro canal, desligar uma categoria, outra retenção).
+
 A autorização é exclusivamente pelo comando **`/config`**, apenas pelo
 **dono** do servidor de origem (`SOURCE_GUILD_ID`), escolhendo:
 

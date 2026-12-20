@@ -14,22 +14,22 @@ const COLOR = '#7954C4';
 const booleanOption = (name, description) => option =>
     option.setName(name)
         .setDescription(description)
-        .setRequired(true);
+        .setRequired(false);
 
 // /config é o único comando de autorização: só o dono do servidor de
 // origem pode ativar/desativar categorias, retenção e relatórios.
 const linkCommands = [
     new SlashCommandBuilder()
         .setName('config')
-        .setDescription('Configurar auditoria e relatórios do Gael')
+        .setDescription('Configurar tudo automaticamente (opções são opcionais)')
         .setDefaultMemberPermissions(
             PermissionFlagsBits.Administrator
         )
         .addChannelOption(option =>
             option.setName('canal')
-                .setDescription('Canal administrativo restrito deste servidor')
+                .setDescription('Opcional: sem isso, procura um canal restrito chamado log')
                 .addChannelTypes(ChannelType.GuildText)
-                .setRequired(true)
+                .setRequired(false)
         )
         .addBooleanOption(booleanOption(
             'membros',
@@ -57,13 +57,13 @@ const linkCommands = [
         ))
         .addIntegerOption(option =>
             option.setName('retencao')
-                .setDescription('Retenção dos registros de auditoria (dias)')
+                .setDescription('Opcional: retenção dos registros (padrão 30 dias)')
                 .addChoices(
                     { name: '7 dias', value: 7 },
                     { name: '30 dias', value: 30 },
                     { name: '90 dias', value: 90 }
                 )
-                .setRequired(true)
+                .setRequired(false)
         )
         .addBooleanOption(booleanOption(
             'confirmar',
@@ -88,6 +88,28 @@ const linkCommands = [
             PermissionFlagsBits.Administrator
         )
 ];
+
+// Sem canal informado, o /config procura sozinho um canal de texto
+// restrito chamado log/logs/auditoria que o bot consiga usar.
+function findLogChannel(guild, botUser) {
+    const wanted = ['log', 'logs', 'auditoria', 'audit', 'gael-log', 'gael-logs'];
+    const normalize = name => name.toLowerCase()
+        .normalize('NFD').replace(/[\u0300-\u036f]/g, '')
+        .replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '');
+    const candidates = [...guild.channels.cache.values()]
+        .filter(channel => channel.type === ChannelType.GuildText)
+        .filter(channel => wanted.includes(normalize(channel.name)))
+        .filter(channel => !channel.permissionsFor(guild.roles.everyone)
+            ?.has(PermissionFlagsBits.ViewChannel))
+        .filter(channel => channel.permissionsFor(botUser)?.has([
+            PermissionFlagsBits.ViewChannel,
+            PermissionFlagsBits.SendMessages,
+            PermissionFlagsBits.EmbedLinks
+        ]))
+        .sort((a, b) => wanted.indexOf(normalize(a.name))
+            - wanted.indexOf(normalize(b.name)));
+    return candidates[0] ?? null;
+}
 
 function categoriesField(selected) {
     return Object.entries(CATEGORIES).map(([key, info]) =>
@@ -141,17 +163,34 @@ function registerLink(client) {
                 case 'config': {
                     if (!isOwner) return deny();
 
-                    const channel = i.options.getChannel('canal');
+                    // Tudo opcional: só /config já configura tudo
+                    // (todas as categorias, relatórios e 30 dias).
+                    const channel = i.options.getChannel('canal')
+                        ?? findLogChannel(i.guild, client.user);
                     const selected = {
-                        members: i.options.getBoolean('membros'),
-                        messages: i.options.getBoolean('mensagens'),
-                        channels: i.options.getBoolean('canais'),
-                        roles: i.options.getBoolean('cargos'),
-                        voice: i.options.getBoolean('voz')
+                        members: i.options.getBoolean('membros') ?? true,
+                        messages: i.options.getBoolean('mensagens') ?? true,
+                        channels: i.options.getBoolean('canais') ?? true,
+                        roles: i.options.getBoolean('cargos') ?? true,
+                        voice: i.options.getBoolean('voz') ?? true
                     };
-                    const reportsRequested = i.options.getBoolean('relatorios');
-                    const retentionDays = i.options.getInteger('retencao');
-                    const confirmed = i.options.getBoolean('confirmar');
+                    const reportsRequested =
+                        i.options.getBoolean('relatorios') ?? true;
+                    const retentionDays =
+                        i.options.getInteger('retencao') ?? 30;
+                    const confirmed =
+                        i.options.getBoolean('confirmar') ?? true;
+
+                    if (!channel) {
+                        return i.reply({
+                            content: 'Não achei um canal restrito chamado '
+                                + '#log que eu consiga usar. Crie um canal '
+                                + 'administrativo restrito chamado log (ou '
+                                + 'use /config canal:#seu-canal) e tente '
+                                + 'de novo.',
+                            flags: MessageFlags.Ephemeral
+                        });
+                    }
 
                     if (!confirmed) {
                         return i.reply({
@@ -229,7 +268,7 @@ function registerLink(client) {
 
                     const embed = new EmbedBuilder()
                         .setColor(COLOR)
-                        .setTitle('Gael • Auditoria configurada')
+                        .setTitle('✅ Gael configurado e online')
                         .setDescription(
                             'Auditoria administrativa autorizada pelo proprietário. '
                             + 'Os eventos abaixo serão registrados neste canal:'
@@ -485,5 +524,6 @@ function registerLink(client) {
 
 module.exports = {
     linkCommands,
-    registerLink
+    registerLink,
+    findLogChannel
 };

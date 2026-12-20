@@ -350,3 +350,26 @@ test('mensagem no canal de logs e DM são ignoradas', async () => {
     });
     assert.equal(sent.length, 0);
 });
+
+test('/config sem opções: nenhum campo obrigatório e acha o #log restrito', () => {
+    const { linkCommands, findLogChannel } = require('../src/link');
+    const config = linkCommands.find(c => c.name === 'config').toJSON();
+    assert.ok(config.options.every(o => !o.required));
+    const { PermissionFlagsBits, ChannelType } = require('discord.js');
+    const perms = view => ({ has: flags =>
+        (Array.isArray(flags) ? flags : [flags])
+            .every(f => f === PermissionFlagsBits.ViewChannel ? view : true) });
+    const channel = (name, everyoneCanView) => ({
+        name, type: ChannelType.GuildText,
+        permissionsFor: who => perms(who === 'everyone' ? everyoneCanView : true)
+    });
+    const guild = {
+        roles: { everyone: 'everyone' },
+        channels: { cache: new Map([
+            ['1', channel('geral', true)],
+            ['2', channel('log', true)],
+            ['3', channel('✦・log', false)]
+        ]) }
+    };
+    assert.equal(findLogChannel(guild, 'bot').name, '✦・log');
+});
