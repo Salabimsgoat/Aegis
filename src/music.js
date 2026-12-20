@@ -111,6 +111,7 @@ function getQueue(guildId) {
             player,
             volume: 0.8,
             paused: false,
+            loop: false,
             textChannelId: null,
             voiceChannelId: null,
             startedAt: null,
@@ -136,6 +137,10 @@ function killProcesses(queue) {
 
 async function playNext(queue) {
     killProcesses(queue);
+    if (queue.loop && queue.current && !queue.stopping) {
+        queue.tracks.unshift(queue.current);
+    }
+    queue.stopping = false;
     queue.current = queue.tracks.shift() || null;
     queue.paused = false;
     if (!queue.current) {
@@ -247,6 +252,7 @@ function resume(guildId) {
 
 function stop(guildId) {
     const queue = getQueue(guildId);
+    queue.stopping = true;
     queue.tracks = [];
     queue.current = null;
     killProcesses(queue);
@@ -255,6 +261,21 @@ function stop(guildId) {
     queue.connection = null;
     queue.voiceChannelId = null;
     publishState();
+}
+
+function removeTrack(guildId, index) {
+    const queue = getQueue(guildId);
+    if (index < 0 || index >= queue.tracks.length) return false;
+    queue.tracks.splice(index, 1);
+    publishState();
+    return true;
+}
+
+function toggleLoop(guildId) {
+    const queue = getQueue(guildId);
+    queue.loop = !queue.loop;
+    publishState();
+    return queue.loop;
 }
 
 function setVolume(guildId, percent) {
@@ -270,6 +291,7 @@ function stateSnapshot() {
         guildId: queue.guildId,
         voiceChannelId: queue.voiceChannelId,
         paused: queue.paused,
+        loop: queue.loop,
         volume: Math.round(queue.volume * 100),
         startedAt: queue.startedAt,
         current: queue.current,
@@ -335,6 +357,9 @@ async function handleControlMessage(message) {
         else if (command.action === 'pause') pause(command.guildId);
         else if (command.action === 'resume') resume(command.guildId);
         else if (command.action === 'stop') stop(command.guildId);
+        else if (command.action === 'remove') {
+            removeTrack(command.guildId, Number(command.index) || 0);
+        } else if (command.action === 'loop') toggleLoop(command.guildId);
         else if (command.action === 'volume') {
             setVolume(command.guildId, Number(command.volume) || 80);
         }
@@ -526,6 +551,8 @@ module.exports = {
     resume,
     stop,
     setVolume,
+    removeTrack,
+    toggleLoop,
     getQueue,
     nowPlayingEmbed,
     dashboardPayload,
