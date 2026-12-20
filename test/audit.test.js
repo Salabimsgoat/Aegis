@@ -478,3 +478,26 @@ test('logs do Gael vão para o Aegis, nunca para o canal de log da origem', asyn
     }), true);
     assert.deepEqual(sentTo, ['canal-aegis']);
 });
+
+test('quadro de rank se atualiza sozinho editando a mensagem', async () => {
+    const db = require('../src/database');
+    const { updateRankBoards } = require('../src/commands');
+    db.prepare(`INSERT INTO voice_settings (guild_id, auto_enabled, authorized_by, authorized_at)
+        VALUES ('g-rank', 1, 'adm', 1)
+        ON CONFLICT(guild_id) DO UPDATE SET auto_enabled=1`).run();
+    db.prepare(`INSERT INTO voice_stats (guild_id, user_id, total_seconds)
+        VALUES ('g-rank', 'u1', 3661)
+        ON CONFLICT(guild_id, user_id) DO UPDATE SET total_seconds=3661`).run();
+    db.prepare(`INSERT INTO rank_boards (guild_id, channel_id, message_id)
+        VALUES ('g-rank', 'c1', 'm1')
+        ON CONFLICT(guild_id) DO UPDATE SET channel_id='c1', message_id='m1'`).run();
+    let edited = null;
+    const client = { channels: { fetch: async () => ({
+        messages: { fetch: async () => ({
+            edit: async payload => { edited = payload; }
+        }) }
+    }) } };
+    await updateRankBoards(client);
+    assert.ok(edited);
+    assert.match(edited.embeds[0].data.description, /<@u1> — 1h 1min/);
+});

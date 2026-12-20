@@ -7,7 +7,7 @@ const {
 
 const db = require('./database');
 const { CATEGORIES, settingsFor, activeCategories } = require('./audit/core');
-const { autoEnabled, syncSessions } = require('./voice');
+const { autoEnabled, syncSessions, liveSeconds } = require('./voice');
 
 const commands = [
     new SlashCommandBuilder()
@@ -64,7 +64,72 @@ function formatTime(seconds) {
     return `${h}h ${m}min`;
 }
 
+function rankRows(guild) {
+    const rows = db.prepare(autoEnabled(guild) ? `
+        SELECT user_id, total_seconds FROM voice_stats
+        WHERE guild_id = ?
+    ` : `
+        SELECT s.user_id, s.total_seconds
+        FROM voice_stats s
+        JOIN voice_optin o
+        ON s.guild_id = o.guild_id AND s.user_id = o.user_id
+        WHERE s.guild_id = ?
+    `).all(guild);
+    const totals = new Map(rows.map(r => [r.user_id, r.total_seconds]));
+    for (const [userId, seconds] of liveSeconds(guild)) {
+        totals.set(userId, (totals.get(userId) ?? 0) + seconds);
+    }
+    return [...totals.entries()]
+        .map(([user_id, total_seconds]) => ({ user_id, total_seconds }))
+        .filter(r => r.total_seconds > 0)
+        .sort((a, b) => b.total_seconds - a.total_seconds)
+        .slice(0, 10);
+}
+
+function rankEmbed(guild) {
+    const rows = rankRows(guild);
+    const text = rows.map((r, index) =>
+        `**${index + 1}º** <@${r.user_id}> — ${formatTime(r.total_seconds)}`
+    ).join('\n');
+    return new EmbedBuilder()
+        .setColor('#7954C4')
+        .setTitle('🏆 Gael • Ranking de voz')
+        .setDescription(text || 'Ainda não há estatísticas.')
+        .setTimestamp()
+        .setFooter({ text: 'Gael • atualiza sozinho a cada minuto' });
+}
+
+// A última mensagem de /rank de cada servidor vira o quadro vivo:
+// o bot edita ela sozinho a cada minuto, mesmo após reiniciar.
+async function updateRankBoards(client) {
+    const boards = db.prepare('SELECT * FROM rank_boards').all();
+    for (const board of boards) {
+        try {
+            const channel = await client.channels.fetch(board.channel_id);
+            const message = await channel.messages.fetch(board.message_id);
+            await message.edit({
+                embeds: [rankEmbed(board.guild_id)],
+                allowedMentions: { parse: [] }
+            });
+        } catch (error) {
+            if ([10003, 10008].includes(error.code)) {
+                db.prepare('DELETE FROM rank_boards WHERE guild_id = ?')
+                    .run(board.guild_id);
+            } else {
+                console.error('[RANK]', error.message);
+            }
+        }
+    }
+}
+
 function registerCommands(client) {
+    client.once('clientReady', () => {
+        const timer = setInterval(() => {
+            updateRankBoards(client).catch(error =>
+                console.error('[RANK]', error.message));
+        }, 60 * 1000);
+        timer.unref?.();
+    });
     client.on('interactionCreate', async i => {
         if (!i.isChatInputCommand() || !i.inGuild()) return;
 
@@ -168,37 +233,19 @@ function registerCommands(client) {
                 }
 
                 case 'rank': {
-                    const rows = db.prepare(autoEnabled(guild) ? `
-                        SELECT user_id, total_seconds
-                        FROM voice_stats
-                        WHERE guild_id = ? AND total_seconds > 0
-                        ORDER BY total_seconds DESC
-                        LIMIT 10
-                    ` : `
-                        SELECT s.user_id, s.total_seconds
-                        FROM voice_stats s
-                        JOIN voice_optin o
-                        ON s.guild_id = o.guild_id
-                        AND s.user_id = o.user_id
-                        WHERE s.guild_id = ?
-                        ORDER BY s.total_seconds DESC
-                        LIMIT 10
-                    `).all(guild);
-
-                    const text = rows.map((r, index) =>
-                        `**${index + 1}º** <@${r.user_id}> — ${formatTime(r.total_seconds)}`
-                    ).join('\n');
-
-                    const embed = new EmbedBuilder()
-                        .setColor('#7954C4')
-                        .setTitle('🏆 Gael • Ranking de voz')
-                        .setDescription(text || 'Ainda não há estatísticas.')
-                        .setFooter({ text: 'Gael • Activity Ranking' });
-
-                    return i.reply({
-                        embeds: [embed],
-                        allowedMentions: { parse: [] }
+                    const message = await i.reply({
+                        embeds: [rankEmbed(guild)],
+                        allowedMentions: { parse: [] },
+                        fetchReply: true
                     });
+                    db.prepare(`
+                        INSERT INTO rank_boards (guild_id, channel_id, message_id)
+                        VALUES (?, ?, ?)
+                        ON CONFLICT(guild_id) DO UPDATE SET
+                            channel_id = excluded.channel_id,
+                            message_id = excluded.message_id
+                    `).run(guild, message.channelId, message.id);
+                    return;
                 }
 
                 case 'rankauto': {
@@ -276,5 +323,8 @@ function registerCommands(client) {
 
 module.exports = {
     commands,
-    registerCommands
+    registerCommands,
+    rankRows,
+    rankEmbed,
+    updateRankBoards
 };

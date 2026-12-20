@@ -48,6 +48,12 @@ db.exec(`
         PRIMARY KEY (guild_id, user_id)
     );
 
+    CREATE TABLE IF NOT EXISTS rank_boards (
+        guild_id TEXT PRIMARY KEY,
+        channel_id TEXT NOT NULL,
+        message_id TEXT NOT NULL
+    );
+
     CREATE TABLE IF NOT EXISTS log_links (
         guild_id TEXT PRIMARY KEY,
         destination_id TEXT NOT NULL,

@@ -185,6 +185,19 @@ function registerVoice(client) {
     });
 }
 
+// Segundos da sessão atual ainda não gravados, para o /rank mostrar
+// o tempo ao vivo sem esperar o salvamento de 1 em 1 minuto.
+function liveSeconds(guildId) {
+    const totals = new Map();
+    const now = Date.now();
+    for (const session of sessions.values()) {
+        if (session.guildId !== guildId) continue;
+        const seconds = Math.max(0, Math.floor((now - session.start) / 1000));
+        totals.set(session.userId, (totals.get(session.userId) ?? 0) + seconds);
+    }
+    return totals;
+}
+
 function stopVoice(client) {
     if (timer) clearInterval(timer);
 
@@ -199,5 +212,6 @@ module.exports = {
     stopVoice,
     syncSessions,
     autoEnabled,
-    eligible
+    eligible,
+    liveSeconds
 };
