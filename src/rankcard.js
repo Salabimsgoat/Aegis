@@ -63,7 +63,7 @@ function roundRect(ctx, x, y, w, h, r) {
 async function renderRankCard({
     displayName, avatarUrl, avatarImage, backgroundImage,
     seconds, rank, totalRanked, streak,
-    animation = 1, shine = -1, pulse = 1
+    animation = 1, shine = -1, pulse = 1, colors = DEFAULT_COLORS
 }) {
     const W = 1000;
     const H = 320;
@@ -111,7 +111,7 @@ async function renderRankCard({
     ctx.fill();
     ctx.restore();
     roundRect(ctx, 8, 8, W - 16, H - 16, 40);
-    ctx.strokeStyle = 'rgba(255,255,255,0.35)';
+    ctx.strokeStyle = colors.border;
     ctx.lineWidth = 2;
     ctx.stroke();
 
@@ -162,7 +162,7 @@ async function renderRankCard({
     roundRect(ctx, W - 56 - bw, 56, bw, 42, 21);
     ctx.fillStyle = 'rgba(0,0,0,0.45)';
     ctx.fill();
-    ctx.fillStyle = '#ffb3d9';
+    ctx.fillStyle = colors.badge;
     ctx.fillText(badge, W - 56 - bw + 18, 86);
 
     const stats = [
@@ -190,8 +190,8 @@ async function renderRankCard({
     ctx.fill();
     const filled = Math.max(20, bwBar * Math.min(1, info.progress) * animation);
     const barGradient = ctx.createLinearGradient(bx, 0, bx + bwBar, 0);
-    barGradient.addColorStop(0, '#e84393');
-    barGradient.addColorStop(1, '#7b61ff');
+    barGradient.addColorStop(0, colors.accent);
+    barGradient.addColorStop(1, colors.accent2);
     roundRect(ctx, bx, by, filled, 20, 10);
     ctx.fillStyle = barGradient;
     ctx.fill();
@@ -229,6 +229,16 @@ async function renderRankCardPng(data) {
 
 // GIF animado: barra de XP enchendo, brilho varrendo o card e os
 // glows pulsando, em loop. Fundo transparente fora do card.
+// Cores temáticas combinando com o fundo animado de cada um.
+const THEME_COLORS = {
+    goku: { accent: '#38bdf8', accent2: '#818cf8', badge: '#bae6fd', border: 'rgba(56,189,248,0.65)' },
+    sung: { accent: '#a855f7', accent2: '#38bdf8', badge: '#e9d5ff', border: 'rgba(168,85,247,0.65)' }
+};
+const DEFAULT_COLORS = {
+    accent: '#e84393', accent2: '#7b61ff',
+    badge: '#ffb3d9', border: 'rgba(255,255,255,0.35)'
+};
+
 const THEMES = {
     '1524775374809202819': 'goku', // salabim
     '1509917907822317702': 'sung' // mimas
@@ -250,8 +260,9 @@ async function loadBackgroundFrames(theme) {
 }
 
 async function renderRankCardGif(data) {
-    const backgroundFrames = await loadBackgroundFrames(
-        data.theme ?? THEMES[data.userId]);
+    const theme = data.theme ?? THEMES[data.userId];
+    const backgroundFrames = await loadBackgroundFrames(theme);
+    const colors = THEME_COLORS[theme] ?? DEFAULT_COLORS;
     let avatarImage = null;
     if (data.avatarUrl) {
         try {
@@ -274,6 +285,7 @@ async function renderRankCardGif(data) {
             backgroundImage: backgroundFrames.length
                 ? backgroundFrames[frame % backgroundFrames.length]
                 : null,
+            colors,
             animation: ease,
             shine: t,
             pulse: 0.8 + 0.35 * Math.sin(t * Math.PI * 2)
