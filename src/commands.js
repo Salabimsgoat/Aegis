@@ -14,8 +14,12 @@ const music = require('./music');
 
 const commands = [
     new SlashCommandBuilder()
+        .setName('hub')
+        .setDescription('Abrir o Gael Hub Music na call'),
+
+    new SlashCommandBuilder()
         .setName('painel')
-        .setDescription('Abrir o painel de música aqui no chat'),
+        .setDescription('Abrir o Gael Hub Music na call'),
 
     new SlashCommandBuilder()
         .setName('tocar')
@@ -228,8 +232,14 @@ function registerCommands(client) {
 
         try {
             switch (i.commandName) {
+                case 'hub':
                 case 'painel':
-                    return music.openDashboard(i);
+                    try {
+                        return await i.launchActivity();
+                    } catch {
+                        // Activity indisponível: cai para o painel no chat.
+                        return music.openDashboard(i);
+                    }
 
                 case 'tocar': {
                     const voiceChannel = i.member.voice?.channel;
