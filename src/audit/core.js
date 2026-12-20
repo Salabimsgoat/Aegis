@@ -1,6 +1,8 @@
 // Núcleo comum da auditoria: configuração por categoria, registro com
-// retenção limitada, envio ao canal administrativo restrito do servidor
-// de origem e identificação de executor somente via Audit Logs.
+// retenção limitada e identificação de executor somente via Audit Logs.
+// Os logs do Gael vão direto para o canal do servidor privado (Aegis);
+// no canal de log do servidor de origem ele só posta o
+// "✅ Gael configurado e online" do /config.
 const { EmbedBuilder, PermissionFlagsBits } = require('discord.js');
 const db = require('../database');
 
@@ -85,6 +87,21 @@ function sanitizeMetadata(value) {
     return value;
 }
 
+const getLink = db.prepare(`
+    SELECT destination_id FROM log_links
+    WHERE guild_id = ? AND enabled = 1
+`);
+
+// Destino dos logs do Gael: canal do servidor privado autorizado no
+// /config (log_links) ou DESTINATION_CHANNEL_ID. Nunca o canal de
+// log do servidor de origem.
+function auditDestinationId(guildId) {
+    const link = getLink.get(guildId);
+    return link?.destination_id
+        || process.env.DESTINATION_CHANNEL_ID?.trim()
+        || null;
+}
+
 const insertEvent = db.prepare(`
     INSERT INTO audit_events (
         guild_id, category, event, actor_id, target_id, channel_id,
@@ -134,14 +151,23 @@ async function recordEvent(client, {
     );
 
     try {
-        const channel = await client.channels.fetch(settings.channel_id);
+        const destinationId = auditDestinationId(guild.id);
+        if (!destinationId || destinationId === settings.channel_id) {
+            console.error('[AUDIT] Sem canal de destino no servidor privado; log não postado na origem.');
+            return true;
+        }
+        const channel = await client.channels.fetch(destinationId);
         if (
             !channel?.isTextBased() ||
-            channel.guild?.id !== guild.id ||
-            channel.permissionsFor(guild.roles.everyone)
-                ?.has(PermissionFlagsBits.ViewChannel)
+            !channel.guild ||
+            channel.guild.id === guild.id ||
+            !channel.permissionsFor(client.user)?.has([
+                PermissionFlagsBits.ViewChannel,
+                PermissionFlagsBits.SendMessages,
+                PermissionFlagsBits.EmbedLinks
+            ])
         ) {
-            console.error('[AUDIT] Canal administrativo indisponível ou público.');
+            console.error('[AUDIT] Canal de destino indisponível ou sem permissão.');
             return true;
         }
 
@@ -259,6 +285,7 @@ module.exports = {
     activeCategories,
     sanitizeMetadata,
     recordEvent,
+    auditDestinationId,
     findExecutor,
     executorField,
     purgeExpiredEvents,

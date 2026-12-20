@@ -47,12 +47,13 @@ function fakeGuild(overrides = {}) {
 
 function fakeClient(sent) {
     return {
+        user: { id: 'gael' },
         channels: {
             fetch: async id => ({
                 id,
-                guild: { id: GUILD_ID },
+                guild: { id: 'servidor-privado' },
                 isTextBased: () => true,
-                permissionsFor: () => ({ has: () => false }),
+                permissionsFor: () => ({ has: () => true }),
                 send: async payload => { sent.push(payload); }
             })
         }
@@ -60,6 +61,10 @@ function fakeClient(sent) {
 }
 
 function setSettings(patch = {}) {
+    db.prepare(`INSERT INTO log_links (guild_id, destination_id, enabled)
+        VALUES (?, '333333333333333333', 1)
+        ON CONFLICT(guild_id) DO UPDATE SET
+            destination_id = excluded.destination_id, enabled = 1`).run(GUILD_ID);
     const values = {
         members_enabled: 1,
         messages_enabled: 1,
@@ -439,4 +444,37 @@ test('rank automático: conta todo mundo, respeita /sairranking, auditoria segue
     assert.equal(eligible(state('membro'), true), false);
     db.prepare(`INSERT OR IGNORE INTO voice_optout VALUES ('g-auto', 'membro')`).run();
     assert.equal(eligible(state('membro')), false);
+});
+
+test('logs do Gael vão para o Aegis, nunca para o canal de log da origem', async () => {
+    const db = require('../src/database');
+    const { recordEvent } = require('../src/audit/core');
+    process.env.SOURCE_GUILD_ID = 'origem2';
+    db.prepare(`INSERT INTO audit_settings
+        (guild_id, channel_id, members_enabled, reports_enabled, enabled,
+         authorized_by, authorized_at)
+        VALUES ('origem2', 'log-origem', 1, 1, 1, 'dono', 1)
+        ON CONFLICT(guild_id) DO UPDATE SET
+            channel_id='log-origem', members_enabled=1,
+            reports_enabled=1, enabled=1`).run();
+    db.prepare(`INSERT INTO log_links (guild_id, destination_id, enabled)
+        VALUES ('origem2', 'canal-aegis', 1)
+        ON CONFLICT(guild_id) DO UPDATE SET
+            destination_id='canal-aegis', enabled=1`).run();
+    const sentTo = [];
+    const client = {
+        user: { id: 'gael' },
+        channels: { fetch: async id => ({
+            isTextBased: () => true,
+            guild: { id: id === 'canal-aegis' ? 'aegis' : 'origem2' },
+            permissionsFor: () => ({ has: () => true }),
+            send: async () => { sentTo.push(id); }
+        }) }
+    };
+    const guild = { id: 'origem2', roles: { everyone: 'everyone' } };
+    assert.equal(await recordEvent(client, {
+        guild, category: 'members', event: 'member_join',
+        title: 'Entrada', summary: 'alguém entrou'
+    }), true);
+    assert.deepEqual(sentTo, ['canal-aegis']);
 });

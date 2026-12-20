@@ -7,7 +7,7 @@ const {
 } = require('discord.js');
 
 const db = require('./database');
-const { CATEGORIES, activeCategories } = require('./audit/core');
+const { CATEGORIES, activeCategories, auditDestinationId } = require('./audit/core');
 
 const COLOR = '#7954C4';
 
@@ -445,24 +445,26 @@ function registerLink(client) {
                         });
                     }
 
-                    const channel = await client.channels.fetch(
-                        audit.channel_id
-                    );
+                    // Teste vai para o canal do servidor privado,
+                    // igual aos logs; na origem só o /config posta.
+                    const destinationId = auditDestinationId(guildId);
+                    const channel = destinationId
+                        ? await client.channels.fetch(destinationId)
+                        : null;
 
                     if (
                         !channel?.isTextBased() ||
-                        channel.guild?.id !== guildId ||
-                        channel.permissionsFor(i.guild.roles.everyone)
-                            ?.has(PermissionFlagsBits.ViewChannel)
+                        !channel.guild ||
+                        channel.guild.id === guildId
                     ) {
-                        throw new Error('Canal indisponível ou público.');
+                        throw new Error('Canal de destino indisponível.');
                     }
 
                     const embed = new EmbedBuilder()
                         .setColor(COLOR)
                         .setTitle('Gael • Teste de auditoria')
                         .setDescription(
-                            '🟢 Canal administrativo operacional.'
+                            '🟢 Canal de logs operacional.'
                         )
                         .setTimestamp();
 
