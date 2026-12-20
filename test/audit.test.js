@@ -499,5 +499,5 @@ test('quadro de rank se atualiza sozinho editando a mensagem', async () => {
     }) } };
     await updateRankBoards(client);
     assert.ok(edited);
-    assert.match(edited.embeds[0].data.description, /<@u1> — 1h 1min/);
+    assert.match(edited.embeds[0].data.description, /@Champion.*61.*pts \(1h 1min\)/);
 });

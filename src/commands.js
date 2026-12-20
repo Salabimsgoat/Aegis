@@ -86,17 +86,54 @@ function rankRows(guild) {
         .slice(0, 10);
 }
 
-function rankEmbed(guild) {
-    const rows = rankRows(guild);
-    const text = rows.map((r, index) =>
-        `**${index + 1}º** <@${r.user_id}> — ${formatTime(r.total_seconds)}`
-    ).join('\n');
-    return new EmbedBuilder()
-        .setColor('#7954C4')
-        .setTitle('🏆 Gael • Ranking de voz')
-        .setDescription(text || 'Ainda não há estatísticas.')
+function rankTier(index) {
+    if (index === 0) return 'Champion';
+    if (index < 3) return 'Top 3';
+    return 'Veteran';
+}
+
+const MEDALS = ['🥇', '🥈', '🥉'];
+
+// Embed no estilo da referência: posição, membro, etiqueta do cargo
+// (@Champion/@Top 3/@Veteran) e pontos (minutos em call) à direita,
+// com o resumo dos cargos embaixo, igual à coluna lateral da imagem.
+async function rankEmbed(client, guildId) {
+    const rows = rankRows(guildId);
+    const guild = client?.guilds?.cache?.get(guildId);
+    const names = await Promise.all(rows.map(async row => {
+        const member = guild?.members?.cache?.get(row.user_id)
+            ?? await guild?.members?.fetch(row.user_id).catch(() => null);
+        return member?.displayName ?? `<@${row.user_id}>`;
+    }));
+    const points = seconds => Math.floor(seconds / 60)
+        .toLocaleString('pt-BR');
+    const lines = rows.map((row, index) => {
+        const place = MEDALS[index] ?? `**${index + 1}**`;
+        const name = index === 0 ? `**${names[index]}**` : names[index];
+        return `${place} ${name} \`@${rankTier(index)}\` — **${points(row.total_seconds)}** pts (${formatTime(row.total_seconds)})`;
+    });
+    const tierLine = (label, indexes) => {
+        const members = indexes.filter(i => rows[i])
+            .map(i => names[i]).join(', ');
+        return members ? `**${label}** — ${members}` : null;
+    };
+    const summary = [
+        tierLine('👑 Champion', [0]),
+        tierLine('🏅 Top 3', [1, 2]),
+        tierLine('🎖️ Veteran', [3, 4, 5, 6, 7, 8, 9])
+    ].filter(Boolean).join('\n');
+    const embed = new EmbedBuilder()
+        .setColor('#E84393')
+        .setTitle('● Gael Ranked — voz')
+        .setDescription(lines.join('\n') || 'Ainda não há estatísticas.')
         .setTimestamp()
         .setFooter({ text: 'Gael • atualiza sozinho a cada minuto' });
+    if (summary) {
+        embed.addFields({ name: 'Cargos', value: summary });
+    }
+    const icon = guild?.iconURL?.({ size: 128 });
+    if (icon) embed.setThumbnail(icon);
+    return embed;
 }
 
 // A última mensagem de /rank de cada servidor vira o quadro vivo:
@@ -108,7 +145,7 @@ async function updateRankBoards(client) {
             const channel = await client.channels.fetch(board.channel_id);
             const message = await channel.messages.fetch(board.message_id);
             await message.edit({
-                embeds: [rankEmbed(board.guild_id)],
+                embeds: [await rankEmbed(client, board.guild_id)],
                 allowedMentions: { parse: [] }
             });
         } catch (error) {
@@ -234,7 +271,7 @@ function registerCommands(client) {
 
                 case 'rank': {
                     const message = await i.reply({
-                        embeds: [rankEmbed(guild)],
+                        embeds: [await rankEmbed(client, guild)],
                         allowedMentions: { parse: [] },
                         fetchReply: true
                     });
