@@ -14,6 +14,10 @@ const music = require('./music');
 
 const commands = [
     new SlashCommandBuilder()
+        .setName('painel')
+        .setDescription('Abrir o painel de música aqui no chat'),
+
+    new SlashCommandBuilder()
         .setName('tocar')
         .setDescription('Tocar música na call: nome da música ou link')
         .addStringOption(option =>
@@ -214,6 +218,9 @@ function registerCommands(client) {
         if (i.isButton() && i.inGuild()) {
             if (await music.handleButton(i).catch(() => false)) return;
         }
+        if (i.isModalSubmit() && i.inGuild()) {
+            if (await music.handleModal(i).catch(() => false)) return;
+        }
         if (!i.isChatInputCommand() || !i.inGuild()) return;
 
         const guild = i.guildId;
@@ -221,6 +228,9 @@ function registerCommands(client) {
 
         try {
             switch (i.commandName) {
+                case 'painel':
+                    return music.openDashboard(i);
+
                 case 'tocar': {
                     const voiceChannel = i.member.voice?.channel;
                     if (!voiceChannel) {

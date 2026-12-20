@@ -17,7 +17,10 @@ const {
     EmbedBuilder,
     ActionRowBuilder,
     ButtonBuilder,
-    ButtonStyle
+    ButtonStyle,
+    ModalBuilder,
+    TextInputBuilder,
+    TextInputStyle
 } = require('discord.js');
 
 const DATA_DIR = path.join(__dirname, '..', 'data');
@@ -261,6 +264,7 @@ const CONTROL_MARKER = 'GAEL_MUSIC_CONTROL';
 let stateMessage = null;
 
 async function publishState() {
+    updateDashboards().catch(() => {});
     if (!clientRef) return;
     clearTimeout(publishTimer);
     publishTimer = setTimeout(async () => {
@@ -350,19 +354,136 @@ function nowPlayingEmbed(guildId) {
 async function handleButton(interaction) {
     if (!interaction.customId.startsWith('music:')) return false;
     const action = interaction.customId.split(':')[1];
+    if (action === 'search') {
+        const modal = new ModalBuilder()
+            .setCustomId('music:search-modal')
+            .setTitle('Buscar música');
+        const input = new TextInputBuilder()
+            .setCustomId('query')
+            .setLabel('Nome da música ou link')
+            .setPlaceholder('Ex.: Alan Walker Faded ou link do YouTube')
+            .setStyle(TextInputStyle.Short)
+            .setRequired(true);
+        modal.addComponents(new ActionRowBuilder().addComponents(input));
+        await interaction.showModal(modal);
+        return true;
+    }
+    if (action === 'refresh') {
+        await interaction.update(dashboardPayload(interaction.guildId))
+            .catch(() => {});
+        dashboards.set(interaction.guildId, interaction.message);
+        return true;
+    }
     if (action === 'pause') {
         const queue = getQueue(interaction.guildId);
         if (queue.paused) resume(interaction.guildId);
         else pause(interaction.guildId);
     } else if (action === 'skip') skip(interaction.guildId);
     else if (action === 'stop') stop(interaction.guildId);
-    const payload = nowPlayingEmbed(interaction.guildId);
-    if (payload) await interaction.update(payload).catch(() => {});
-    else {
-        await interaction.update({
-            content: '⏹ Música parada.', embeds: [], components: []
-        }).catch(() => {});
+    const isDashboard = dashboards.get(interaction.guildId)?.id
+        === interaction.message.id;
+    if (isDashboard) {
+        await interaction.update(dashboardPayload(interaction.guildId))
+            .catch(() => {});
+    } else {
+        const payload = nowPlayingEmbed(interaction.guildId);
+        if (payload) await interaction.update(payload).catch(() => {});
+        else {
+            await interaction.update({
+                content: '⏹ Música parada.', embeds: [], components: []
+            }).catch(() => {});
+        }
     }
+    return true;
+}
+
+// Painel de música dentro do chat: mensagem com tocando agora, fila
+// e botões; o botão de buscar abre um formulário no próprio Discord.
+const dashboards = new Map();
+
+function dashboardPayload(guildId) {
+    const queue = getQueue(guildId);
+    const embed = new EmbedBuilder()
+        .setColor('#7B61FF')
+        .setTitle('🎵 Gael Music')
+        .setFooter({ text: 'Busque pelo nome ou cole o link • /tocar também funciona' });
+    if (queue.current) {
+        embed.setAuthor({
+            name: queue.paused ? '⏸ Pausado' : '🎵 Tocando agora'
+        });
+        embed.setDescription(
+            `**[${queue.current.title}](${queue.current.url})**\n`
+            + `${queue.current.uploader} • ${formatDuration(queue.current.duration)}`
+            + ` • volume ${Math.round(queue.volume * 100)}%`);
+        if (queue.current.thumbnail) embed.setThumbnail(queue.current.thumbnail);
+    } else {
+        embed.setDescription('Nada tocando. Aperta **🔎 Buscar música**, entra numa call e escolhe o som.');
+    }
+    if (queue.tracks.length) {
+        embed.addFields({
+            name: 'Fila',
+            value: queue.tracks.slice(0, 10).map((track, index) =>
+                `${index + 1}. ${track.title} (${formatDuration(track.duration)})`
+            ).join('\n').slice(0, 1024)
+        });
+    }
+    const row = new ActionRowBuilder().addComponents(
+        new ButtonBuilder().setCustomId('music:search')
+            .setLabel('🔎 Buscar música').setStyle(ButtonStyle.Primary),
+        new ButtonBuilder().setCustomId('music:pause')
+            .setLabel(queue.paused ? '▶ Continuar' : '⏸ Pausar')
+            .setStyle(ButtonStyle.Secondary),
+        new ButtonBuilder().setCustomId('music:skip')
+            .setLabel('⏭ Pular').setStyle(ButtonStyle.Secondary),
+        new ButtonBuilder().setCustomId('music:stop')
+            .setLabel('⏹ Parar').setStyle(ButtonStyle.Danger),
+        new ButtonBuilder().setCustomId('music:refresh')
+            .setLabel('🔄 Atualizar').setStyle(ButtonStyle.Secondary)
+    );
+    return { embeds: [embed], components: [row] };
+}
+
+async function openDashboard(interaction) {
+    const message = await interaction.reply({
+        ...dashboardPayload(interaction.guildId),
+        fetchReply: true
+    });
+    dashboards.set(interaction.guildId, message);
+    return message;
+}
+
+async function updateDashboards() {
+    for (const [guildId, message] of dashboards) {
+        await message.edit(dashboardPayload(guildId)).catch(() => {
+            dashboards.delete(guildId);
+        });
+    }
+}
+
+async function handleModal(interaction) {
+    if (interaction.customId !== 'music:search-modal') return false;
+    const query = interaction.fields.getTextInputValue('query');
+    const voiceChannel = interaction.member.voice?.channel;
+    if (!voiceChannel) {
+        await interaction.reply({
+            content: 'Entra numa call primeiro, aí eu toco lá.',
+            ephemeral: true
+        });
+        return true;
+    }
+    await interaction.deferReply({ ephemeral: true });
+    try {
+        const { track, position } = await enqueue(
+            interaction.guild, voiceChannel, interaction.channel,
+            query, interaction.user.id);
+        await interaction.editReply(position === 0
+            ? `🎵 Tocando **${track.title}**`
+            : `➕ **${track.title}** entrou na fila na posição ${position}.`);
+    } catch (error) {
+        await interaction.editReply(
+            `Não consegui achar/tocar isso: ${error.message}`);
+    }
+    updateDashboards().catch(() => {});
     return true;
 }
 
@@ -386,7 +507,10 @@ module.exports = {
     setVolume,
     getQueue,
     nowPlayingEmbed,
+    dashboardPayload,
+    openDashboard,
     handleButton,
+    handleModal,
     formatDuration,
     resolveTrack
 };
