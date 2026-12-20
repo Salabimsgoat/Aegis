@@ -7,6 +7,7 @@ const {
 
 const db = require('./database');
 const { CATEGORIES, settingsFor, activeCategories } = require('./audit/core');
+const { autoEnabled, syncSessions } = require('./voice');
 
 const commands = [
     new SlashCommandBuilder()
@@ -43,6 +44,16 @@ const commands = [
         ),
 
     new SlashCommandBuilder()
+        .setName('rankauto')
+        .setDescription('Ranking de voz automático: detecta todo mundo em call (admin)')
+        .setDefaultMemberPermissions(PermissionFlagsBits.Administrator)
+        .addBooleanOption(option =>
+            option.setName('desativar')
+                .setDescription('Desativar o modo automático e voltar ao voluntário')
+                .setRequired(false)
+        ),
+
+    new SlashCommandBuilder()
         .setName('auditinfo')
         .setDescription('Informações sobre a coleta de atividade')
 ];
@@ -66,10 +77,16 @@ function registerCommands(client) {
                     return i.reply(`🏓 ${client.ws.ping}ms`);
 
                 case 'participar':
-                    db.prepare(`
-                        INSERT OR IGNORE INTO voice_optin
-                        VALUES (?, ?)
-                    `).run(guild, user);
+                    db.transaction(() => {
+                        db.prepare(`
+                            INSERT OR IGNORE INTO voice_optin
+                            VALUES (?, ?)
+                        `).run(guild, user);
+                        db.prepare(`
+                            DELETE FROM voice_optout
+                            WHERE guild_id = ? AND user_id = ?
+                        `).run(guild, user);
+                    })();
 
                     return i.reply({
                         content: 'Você entrou no ranking. Seu tempo em canais autorizados será contabilizado após entrar em uma call.',
@@ -86,6 +103,11 @@ function registerCommands(client) {
                         db.prepare(`
                             DELETE FROM voice_stats
                             WHERE guild_id = ? AND user_id = ?
+                        `).run(guild, user);
+
+                        db.prepare(`
+                            INSERT OR IGNORE INTO voice_optout
+                            VALUES (?, ?)
                         `).run(guild, user);
                     })();
 
@@ -146,7 +168,13 @@ function registerCommands(client) {
                 }
 
                 case 'rank': {
-                    const rows = db.prepare(`
+                    const rows = db.prepare(autoEnabled(guild) ? `
+                        SELECT user_id, total_seconds
+                        FROM voice_stats
+                        WHERE guild_id = ? AND total_seconds > 0
+                        ORDER BY total_seconds DESC
+                        LIMIT 10
+                    ` : `
                         SELECT s.user_id, s.total_seconds
                         FROM voice_stats s
                         JOIN voice_optin o
@@ -171,6 +199,31 @@ function registerCommands(client) {
                         embeds: [embed],
                         allowedMentions: { parse: [] }
                     });
+                }
+
+                case 'rankauto': {
+                    if (!i.memberPermissions.has(
+                        PermissionFlagsBits.Administrator
+                    )) {
+                        return i.reply({
+                            content: 'Só um administrador pode confirmar isso.',
+                            ephemeral: true
+                        });
+                    }
+                    const disable = i.options.getBoolean('desativar') ?? false;
+                    db.prepare(`
+                        INSERT INTO voice_settings
+                            (guild_id, auto_enabled, authorized_by, authorized_at)
+                        VALUES (?, ?, ?, ?)
+                        ON CONFLICT(guild_id) DO UPDATE SET
+                            auto_enabled = excluded.auto_enabled,
+                            authorized_by = excluded.authorized_by,
+                            authorized_at = excluded.authorized_at
+                    `).run(guild, disable ? 0 : 1, user, Date.now());
+                    syncSessions(client);
+                    return i.reply(disable
+                        ? '🔴 Ranking automático desativado. Voltou ao modo voluntário (/participar).'
+                        : '✅ Ranking automático ativado. O Gael já detecta todo mundo em call, sem precisar de /participar.');
                 }
 
                 case 'auditinfo': {
@@ -198,7 +251,9 @@ function registerCommands(client) {
                     lines.push(
                         '',
                         'O conteúdo das mensagens nunca é arquivado, DMs nunca são registradas e não há gravação de áudio. '
-                        + 'O ranking de voz só conta participantes voluntários (/participar) em canais autorizados; use /sairranking para sair e apagar suas estatísticas.'
+                        + (autoEnabled(guild)
+                            ? 'O ranking de voz é automático neste servidor (tempo em call); use /sairranking para sair e apagar suas estatísticas.'
+                            : 'O ranking de voz só conta participantes voluntários (/participar) em canais autorizados; use /sairranking para sair e apagar suas estatísticas.')
                     );
                     return i.reply({
                         content: lines.join('\n'),

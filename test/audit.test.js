@@ -421,3 +421,22 @@ test('repasse: mensagem do canal de log vai para o servidor privado', async () =
         { ...message, author: { id: 'gael' } }, fakeFetch), false);
     assert.equal(sent.length, 1);
 });
+
+test('rank automático: conta todo mundo, respeita /sairranking, auditoria segue voluntária', () => {
+    const db = require('../src/database');
+    const { eligible, autoEnabled } = require('../src/voice');
+    db.prepare(`INSERT INTO voice_settings (guild_id, auto_enabled, authorized_by, authorized_at)
+        VALUES ('g-auto', 1, 'adm', 1)
+        ON CONFLICT(guild_id) DO UPDATE SET auto_enabled=1`).run();
+    const state = (userId, bot = false) => ({
+        channelId: 'call-qualquer', id: userId,
+        guild: { id: 'g-auto' },
+        member: { user: { bot } }
+    });
+    assert.equal(autoEnabled('g-auto'), true);
+    assert.equal(eligible(state('membro')), true);
+    assert.equal(eligible(state('robo', true)), false);
+    assert.equal(eligible(state('membro'), true), false);
+    db.prepare(`INSERT OR IGNORE INTO voice_optout VALUES ('g-auto', 'membro')`).run();
+    assert.equal(eligible(state('membro')), false);
+});

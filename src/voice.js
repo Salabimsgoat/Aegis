@@ -25,9 +25,30 @@ const optedIn = db.prepare(`
     WHERE guild_id = ? AND user_id = ?
 `);
 
-function eligible(state) {
+const optedOut = db.prepare(`
+    SELECT 1 FROM voice_optout
+    WHERE guild_id = ? AND user_id = ?
+`);
+
+const autoSetting = db.prepare(`
+    SELECT auto_enabled FROM voice_settings WHERE guild_id = ?
+`);
+
+function autoEnabled(guildId) {
+    return Boolean(autoSetting.get(guildId)?.auto_enabled);
+}
+
+// Ranking: com o modo automático ligado por um administrador, conta
+// todo mundo (menos bots e quem deu /sairranking) em qualquer canal
+// de voz. Sem ele, vale o modo voluntário antigo (/participar +
+// canais autorizados). A auditoria de voz continua só voluntária,
+// para não duplicar os logs que já existem no servidor.
+function eligible(state, forAudit = false) {
     if (!state?.channelId || !state.member) return false;
     if (state.member.user.bot) return false;
+    if (optedOut.get(state.guild.id, state.id)) return false;
+
+    if (!forAudit && autoEnabled(state.guild.id)) return true;
 
     return Boolean(
         allowedChannel.get(state.guild.id, state.channelId) &&
@@ -130,6 +151,8 @@ function registerVoice(client) {
             const session = sessions.get(key);
             const wasEligible = eligible(oldState);
             const isEligible = eligible(newState);
+            const wasAudit = eligible(oldState, true);
+            const isAudit = eligible(newState, true);
             const durationSeconds = session
                 ? (Date.now() - session.joinedAt) / 1000
                 : null;
@@ -143,15 +166,15 @@ function registerVoice(client) {
 
             // Log de auditoria só de participantes voluntários em
             // canais autorizados (mesma elegibilidade do ranking).
-            if (wasEligible || isEligible) {
+            if (wasAudit || isAudit) {
                 logVoiceTransition(client, {
                     guild: newState.guild,
                     userId: newState.id,
                     userTag: newState.member?.user?.tag
                         ?? oldState.member?.user?.tag,
-                    fromChannel: wasEligible ? oldState.channel : null,
-                    toChannel: isEligible ? newState.channel : null,
-                    durationSeconds: wasEligible ? durationSeconds : null
+                    fromChannel: wasAudit ? oldState.channel : null,
+                    toChannel: isAudit ? newState.channel : null,
+                    durationSeconds: wasAudit ? durationSeconds : null
                 }).catch(error =>
                     console.error('[AUDIT:voice]', error.message)
                 );
@@ -173,5 +196,8 @@ function stopVoice(client) {
 
 module.exports = {
     registerVoice,
-    stopVoice
+    stopVoice,
+    syncSessions,
+    autoEnabled,
+    eligible
 };

@@ -35,6 +35,19 @@ db.exec(`
         PRIMARY KEY (guild_id, user_id)
     );
 
+    CREATE TABLE IF NOT EXISTS voice_settings (
+        guild_id TEXT PRIMARY KEY,
+        auto_enabled INTEGER DEFAULT 0,
+        authorized_by TEXT,
+        authorized_at INTEGER
+    );
+
+    CREATE TABLE IF NOT EXISTS voice_optout (
+        guild_id TEXT NOT NULL,
+        user_id TEXT NOT NULL,
+        PRIMARY KEY (guild_id, user_id)
+    );
+
     CREATE TABLE IF NOT EXISTS log_links (
         guild_id TEXT PRIMARY KEY,
         destination_id TEXT NOT NULL,
