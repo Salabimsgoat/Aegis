@@ -189,7 +189,83 @@ async function rankEmbed(client, guildId) {
 
 // A última mensagem de /rank de cada servidor vira o quadro vivo:
 // o bot edita ela sozinho a cada minuto, mesmo após reiniciar.
+const RANK_ROLES = [
+    { tier: 'Champion', name: 'Champion', color: 0xF1C40F },
+    { tier: 'Top 3', name: 'Top 3', color: 0xE84393 },
+    { tier: 'Veteran', name: 'Veteran', color: 0x7B61FF }
+];
+
+// Cargos de rank de call: cria Champion/Top 3/Veteran se não
+// existirem e mantém cada usuário só no cargo da posição atual
+// (1º Champion, 2º-3º Top 3, 4º-10º Veteran). Precisa da permissão
+// Gerenciar cargos e do cargo do Gael acima deles na hierarquia.
+async function syncRankRoles(client, guildId) {
+    const guild = client?.guilds?.cache?.get(guildId);
+    if (!guild) return;
+    const me = guild.members.me
+        ?? await guild.members.fetchMe().catch(() => null);
+    if (!me?.permissions?.has('ManageRoles')) {
+        console.error('[RANK] sem permissão Gerenciar cargos em', guild.name);
+        return;
+    }
+    const roles = new Map();
+    for (const spec of RANK_ROLES) {
+        let role = guild.roles.cache.find(r => r.name === spec.name);
+        if (!role) {
+            role = await guild.roles.create({
+                name: spec.name,
+                color: spec.color,
+                mentionable: false,
+                reason: 'Cargo de rank de call do Gael'
+            }).catch(error => {
+                console.error('[RANK] criar cargo', spec.name, error.message);
+                return null;
+            });
+        }
+        if (role) roles.set(spec.tier, role);
+    }
+    const rows = rankRows(guildId);
+    const wanted = new Map(rows.map((row, index) =>
+        [row.user_id, rankTier(index)]));
+    for (const [userId, tier] of wanted) {
+        const member = guild.members.cache.get(userId)
+            ?? await guild.members.fetch(userId).catch(() => null);
+        if (!member) continue;
+        for (const spec of RANK_ROLES) {
+            const role = roles.get(spec.tier);
+            if (!role) continue;
+            const has = member.roles.cache.has(role.id);
+            if (spec.tier === tier && !has) {
+                await member.roles.add(role, 'Rank de call do Gael')
+                    .catch(error => console.error(
+                        '[RANK] adicionar', spec.name, error.message));
+            } else if (spec.tier !== tier && has) {
+                await member.roles.remove(role, 'Rank de call do Gael')
+                    .catch(error => console.error(
+                        '[RANK] remover', spec.name, error.message));
+            }
+        }
+    }
+    // Quem saiu do top 10 perde os cargos de rank.
+    for (const spec of RANK_ROLES) {
+        const role = roles.get(spec.tier);
+        if (!role) continue;
+        for (const member of role.members.values()) {
+            if (wanted.get(member.id) !== spec.tier) {
+                await member.roles.remove(role, 'Rank de call do Gael')
+                    .catch(() => {});
+            }
+        }
+    }
+}
+
 async function updateRankBoards(client) {
+    for (const guildId of client.guilds.cache.keys()) {
+        if (autoEnabled(guildId)) {
+            await syncRankRoles(client, guildId).catch(error =>
+                console.error('[RANK]', error.message));
+        }
+    }
     const boards = db.prepare('SELECT * FROM rank_boards').all();
     for (const board of boards) {
         try {

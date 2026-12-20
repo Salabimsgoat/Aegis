@@ -37,17 +37,45 @@ function formatDuration(seconds) {
     return `${m}:${String(s).padStart(2, '0')}`;
 }
 
-async function ensureYtDlp() {
+let ytDlpReady = null;
+
+async function downloadYtDlp() {
     const marker = `${YTDLP_PATH}.musl`;
-    if (fs.existsSync(YTDLP_PATH) && fs.existsSync(marker)) return YTDLP_PATH;
     fs.mkdirSync(path.dirname(YTDLP_PATH), { recursive: true });
     const response = await fetch(
         'https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp_musllinux');
     if (!response.ok) throw new Error('Não consegui baixar o yt-dlp.');
-    fs.writeFileSync(YTDLP_PATH, Buffer.from(await response.arrayBuffer()));
-    fs.chmodSync(YTDLP_PATH, 0o755);
+    const tmp = `${YTDLP_PATH}.tmp`;
+    fs.writeFileSync(tmp, Buffer.from(await response.arrayBuffer()));
+    fs.chmodSync(tmp, 0o755);
+    fs.renameSync(tmp, YTDLP_PATH);
     fs.writeFileSync(marker, 'musl');
-    return YTDLP_PATH;
+}
+
+function ytDlpWorks() {
+    return new Promise(resolve => {
+        execFile(YTDLP_PATH, ['--version'], { timeout: 15000 },
+            error => resolve(!error));
+    });
+}
+
+async function ensureYtDlp(force = false) {
+    if (ytDlpReady && !force) return ytDlpReady;
+    ytDlpReady = (async () => {
+        const marker = `${YTDLP_PATH}.musl`;
+        const present = fs.existsSync(YTDLP_PATH)
+            && fs.existsSync(marker)
+            && fs.statSync(YTDLP_PATH).size > 1024 * 1024;
+        if (force || !present || !(await ytDlpWorks())) {
+            await downloadYtDlp();
+            if (!(await ytDlpWorks())) {
+                throw new Error('yt-dlp baixado mas não executou.');
+            }
+        }
+        return YTDLP_PATH;
+    })();
+    ytDlpReady.catch(() => { ytDlpReady = null; });
+    return ytDlpReady;
 }
 
 const FFMPEG_PATH = path.join(DATA_DIR, 'bin', 'ffmpeg');
@@ -76,7 +104,26 @@ function runYtDlp(args, timeoutMs = 45000) {
         const bin = await ensureYtDlp().catch(reject);
         if (!bin) return;
         execFile(bin, args, { timeout: timeoutMs, maxBuffer: 8 * 1024 * 1024 },
-            (error, stdout, stderr) => {
+            async (error, stdout, stderr) => {
+                if (error?.code === 'ENOENT') {
+                    // Binário sumiu/corrompeu: baixa de novo e tenta 1x.
+                    try {
+                        const fresh = await ensureYtDlp(true);
+                        execFile(fresh, args,
+                            { timeout: timeoutMs, maxBuffer: 8 * 1024 * 1024 },
+                            (retryError, retryStdout, retryStderr) => {
+                                if (retryError) {
+                                    reject(new Error(String(
+                                        retryStderr || retryError.message)
+                                        .split('\n').filter(Boolean)
+                                        .slice(-1)[0] || 'busca falhou'));
+                                } else resolve(retryStdout);
+                            });
+                    } catch (downloadError) {
+                        reject(downloadError);
+                    }
+                    return;
+                }
                 if (error) {
                     const detail = String(stderr || error.message)
                         .split('\n').filter(Boolean).slice(-1)[0] || '';
