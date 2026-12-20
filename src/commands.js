@@ -260,7 +260,7 @@ async function syncRankRoles(client, guildId) {
 }
 
 async function updateRankBoards(client) {
-    for (const guildId of client.guilds.cache.keys()) {
+    for (const guildId of client.guilds?.cache?.keys() ?? []) {
         if (autoEnabled(guildId)) {
             await syncRankRoles(client, guildId).catch(error =>
                 console.error('[RANK]', error.message));
