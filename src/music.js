@@ -15,6 +15,7 @@ const {
 } = require('@discordjs/voice');
 const {
     EmbedBuilder,
+    StringSelectMenuBuilder,
     ActionRowBuilder,
     ButtonBuilder,
     ButtonStyle,
@@ -100,6 +101,23 @@ async function resolveTrack(query, requestedBy) {
         uploader: info.uploader || info.channel || '',
         requestedBy
     };
+}
+
+async function searchTracks(query) {
+    const stdout = await runYtDlp([
+        '--flat-playlist', '--no-warnings', '-j', `ytsearch12:${query}`
+    ]);
+    return stdout.trim().split('\n').filter(Boolean).map(line => {
+        const info = JSON.parse(line);
+        return {
+            title: info.title || 'Sem título',
+            url: info.url?.startsWith('http')
+                ? info.url
+                : `https://www.youtube.com/watch?v=${info.id}`,
+            duration: info.duration || 0,
+            uploader: info.uploader || info.channel || ''
+        };
+    });
 }
 
 function getQueue(guildId) {
@@ -416,6 +434,15 @@ async function handleButton(interaction) {
         await interaction.showModal(modal);
         return true;
     }
+    if (action === 'more') {
+        const entry = searchCache.get(interaction.user.id);
+        if (entry) {
+            entry.offset = (entry.offset + 4) % entry.results.length;
+            await interaction.update(searchPayload(interaction.user.id))
+                .catch(() => {});
+        }
+        return true;
+    }
     if (action === 'refresh') {
         await interaction.update(dashboardPayload(interaction.guildId))
             .catch(() => {});
@@ -448,6 +475,70 @@ async function handleButton(interaction) {
 // Painel de música dentro do chat: mensagem com tocando agora, fila
 // e botões; o botão de buscar abre um formulário no próprio Discord.
 const dashboards = new Map();
+const searchCache = new Map();
+
+function searchPayload(userId) {
+    const entry = searchCache.get(userId);
+    const page = entry.results.slice(entry.offset, entry.offset + 4);
+    const embed = new EmbedBuilder()
+        .setColor('#7B61FF')
+        .setTitle(`🔎 ${entry.query}`)
+        .setDescription(page.map((track, index) =>
+            `**${entry.offset + index + 1}.** ${track.title}\n`
+            + `${track.uploader} • ${formatDuration(track.duration)}`
+        ).join('\n\n'))
+        .setFooter({ text: 'Escolhe a música abaixo ou aperta Outros resultados' });
+    const select = new StringSelectMenuBuilder()
+        .setCustomId('music:pick')
+        .setPlaceholder('Escolher música')
+        .addOptions(page.map((track, index) => ({
+            label: track.title.slice(0, 100),
+            description: `${track.uploader} • ${formatDuration(track.duration)}`.slice(0, 100),
+            value: String(entry.offset + index)
+        })));
+    const row = new ActionRowBuilder().addComponents(
+        new ButtonBuilder().setCustomId('music:more')
+            .setLabel('🔄 Outros resultados')
+            .setStyle(ButtonStyle.Secondary)
+    );
+    return {
+        embeds: [embed],
+        components: [new ActionRowBuilder().addComponents(select), row]
+    };
+}
+
+async function handleSelect(interaction) {
+    if (interaction.customId !== 'music:pick') return false;
+    const entry = searchCache.get(interaction.user.id);
+    const track = entry?.results[Number(interaction.values[0])];
+    const voiceChannel = interaction.member.voice?.channel;
+    if (!track || !voiceChannel) {
+        await interaction.reply({
+            content: 'Entra numa call e busca de novo.',
+            ephemeral: true
+        });
+        return true;
+    }
+    await interaction.deferUpdate();
+    try {
+        const { position } = await enqueue(
+            interaction.guild, voiceChannel, interaction.channel,
+            track.url, interaction.user.id);
+        await interaction.editReply({
+            content: position === 0
+                ? `🎵 Tocando **${track.title}**`
+                : `➕ **${track.title}** entrou na fila na posição ${position}.`,
+            embeds: [], components: []
+        });
+    } catch (error) {
+        await interaction.editReply({
+            content: `Não consegui tocar: ${error.message}`,
+            embeds: [], components: []
+        });
+    }
+    updateDashboards().catch(() => {});
+    return true;
+}
 
 function dashboardPayload(guildId) {
     const queue = getQueue(guildId);
@@ -519,19 +610,34 @@ async function handleModal(interaction) {
         });
         return true;
     }
+    if (/^https?:\/\//i.test(query)) {
+        await interaction.deferReply({ ephemeral: true });
+        try {
+            const { track, position } = await enqueue(
+                interaction.guild, voiceChannel, interaction.channel,
+                query, interaction.user.id);
+            await interaction.editReply(position === 0
+                ? `🎵 Tocando **${track.title}**`
+                : `➕ **${track.title}** entrou na fila na posição ${position}.`);
+        } catch (error) {
+            await interaction.editReply(
+                `Não consegui achar/tocar isso: ${error.message}`);
+        }
+        updateDashboards().catch(() => {});
+        return true;
+    }
     await interaction.deferReply({ ephemeral: true });
     try {
-        const { track, position } = await enqueue(
-            interaction.guild, voiceChannel, interaction.channel,
-            query, interaction.user.id);
-        await interaction.editReply(position === 0
-            ? `🎵 Tocando **${track.title}**`
-            : `➕ **${track.title}** entrou na fila na posição ${position}.`);
+        const results = await searchTracks(query);
+        if (!results.length) {
+            await interaction.editReply('Nenhum resultado. Tenta outro nome.');
+            return true;
+        }
+        searchCache.set(interaction.user.id, { query, results, offset: 0 });
+        await interaction.editReply(searchPayload(interaction.user.id));
     } catch (error) {
-        await interaction.editReply(
-            `Não consegui achar/tocar isso: ${error.message}`);
+        await interaction.editReply(`A busca falhou: ${error.message}`);
     }
-    updateDashboards().catch(() => {});
     return true;
 }
 
@@ -561,6 +667,8 @@ module.exports = {
     openDashboard,
     handleButton,
     handleModal,
+    handleSelect,
+    searchTracks,
     formatDuration,
     resolveTrack
 };

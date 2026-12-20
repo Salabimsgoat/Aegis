@@ -222,6 +222,9 @@ function registerCommands(client) {
         if (i.isButton() && i.inGuild()) {
             if (await music.handleButton(i).catch(() => false)) return;
         }
+        if (i.isStringSelectMenu() && i.inGuild()) {
+            if (await music.handleSelect(i).catch(() => false)) return;
+        }
         if (i.isModalSubmit() && i.inGuild()) {
             if (await music.handleModal(i).catch(() => false)) return;
         }
