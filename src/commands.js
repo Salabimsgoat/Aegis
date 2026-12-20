@@ -237,23 +237,10 @@ function registerCommands(client) {
             switch (i.commandName) {
                 case 'hub':
                 case 'painel': {
-                    // Abre a Activity rápido; se o Discord demorar ou
-                    // recusar, cai para o painel no chat antes de a
-                    // interação expirar (3s).
-                    try {
-                        await Promise.race([
-                            i.launchActivity(),
-                            new Promise((_, reject) => setTimeout(
-                                () => reject(new Error('timeout')), 1500))
-                        ]);
-                        return;
-                    } catch (error) {
-                        console.error('[HUB]', error.message);
-                        if (!i.replied && !i.deferred) {
-                            return music.openDashboard(i).catch(() => {});
-                        }
-                        return;
-                    }
+                    // Activity (Gael Hub Music) DESATIVADA a pedido do
+                    // Yuri em 2026-12-20: painel é no chat mesmo.
+                    // Reativar só quando ele pedir para habilitar.
+                    return music.openDashboard(i).catch(() => {});
                 }
 
                 case 'tocar': {

@@ -103,11 +103,19 @@ async function resolveTrack(query, requestedBy) {
     };
 }
 
+const searchResultCache = new Map();
+
 async function searchTracks(query) {
+    const key = query.trim().toLowerCase();
+    const cached = searchResultCache.get(key);
+    if (cached && Date.now() - cached.at < 5 * 60 * 1000) {
+        return cached.results;
+    }
     const stdout = await runYtDlp([
-        '--flat-playlist', '--no-warnings', '-j', `ytsearch12:${query}`
+        '--flat-playlist', '--no-warnings', '--no-playlist',
+        '--socket-timeout', '10', '-j', `ytsearch12:${query}`
     ]);
-    return stdout.trim().split('\n').filter(Boolean).map(line => {
+    const results = stdout.trim().split('\n').filter(Boolean).map(line => {
         const info = JSON.parse(line);
         return {
             title: info.title || 'Sem título',
@@ -118,6 +126,11 @@ async function searchTracks(query) {
             uploader: info.uploader || info.channel || ''
         };
     });
+    searchResultCache.set(key, { at: Date.now(), results });
+    if (searchResultCache.size > 100) {
+        searchResultCache.delete(searchResultCache.keys().next().value);
+    }
+    return results;
 }
 
 function getQueue(guildId) {
