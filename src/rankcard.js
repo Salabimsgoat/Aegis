@@ -228,8 +228,9 @@ async function renderRankCardGif(data) {
             }
         } catch { /* sem avatar */ }
     }
-    const frames = 30;
+    const frames = 24;
     const gif = GIFEncoder();
+    let palette = null;
     for (let frame = 0; frame < frames; frame++) {
         const t = frame / (frames - 1);
         const ease = 1 - Math.pow(1 - Math.min(1, t * 1.6), 3);
@@ -243,10 +244,13 @@ async function renderRankCardGif(data) {
         const ctx = canvas.getContext('2d');
         const { data: pixels, width, height } =
             ctx.getImageData(0, 0, canvas.width, canvas.height);
-        const palette = quantize(pixels, 256, { format: 'rgba4444' });
+        // Paleta calculada uma vez no primeiro frame e reusada:
+        // quantizar todo frame era a parte mais lenta.
+        if (!palette) palette = quantize(pixels, 256, { format: 'rgba4444' });
         const index = applyPalette(pixels, palette, 'rgba4444');
         gif.writeFrame(index, width, height, {
-            palette, delay: 70, transparent: true, repeat: 0
+            palette: frame === 0 ? palette : undefined,
+            delay: 80, transparent: true, repeat: 0
         });
     }
     gif.finish();
