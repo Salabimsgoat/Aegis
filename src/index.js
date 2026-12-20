@@ -97,8 +97,9 @@ client.once('clientReady', async () => {
 
     client.user.setPresence({
         activities: [{
-            name: 'Rankings de voz',
-            type: ActivityType.Watching
+            name: 'Trabalhando',
+            type: ActivityType.Custom,
+            state: '🛠️ Trabalhando • /painel'
         }],
         status: 'online'
     });

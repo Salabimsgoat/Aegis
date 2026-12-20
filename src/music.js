@@ -20,6 +20,7 @@ const {
     ButtonBuilder,
     ButtonStyle,
     ModalBuilder,
+    ActivityType,
     TextInputBuilder,
     TextInputStyle
 } = require('discord.js');
@@ -555,7 +556,43 @@ const STATE_MARKER = 'GAEL_MUSIC_STATE';
 const CONTROL_MARKER = 'GAEL_MUSIC_CONTROL';
 let stateMessage = null;
 
+// RPC do Gael: reproduzindo a música quando toca; senão, Trabalhando.
+function updatePresence() {
+    if (!clientRef?.user) return;
+    const playing = [...queues.values()].find(q => q.current && !q.paused);
+    const paused = [...queues.values()].find(q => q.current && q.paused);
+    try {
+        if (playing) {
+            clientRef.user.setPresence({
+                activities: [{
+                    name: playing.current.title.slice(0, 128),
+                    type: ActivityType.Listening
+                }],
+                status: 'online'
+            });
+        } else if (paused) {
+            clientRef.user.setPresence({
+                activities: [{
+                    name: paused.current.title.slice(0, 128),
+                    type: ActivityType.Listening
+                }],
+                status: 'idle'
+            });
+        } else {
+            clientRef.user.setPresence({
+                activities: [{
+                    name: 'Trabalhando',
+                    type: ActivityType.Custom,
+                    state: '🛠️ Trabalhando • /painel'
+                }],
+                status: 'online'
+            });
+        }
+    } catch { /* presença é cosmética */ }
+}
+
 async function publishState() {
+    updatePresence();
     updateDashboards().catch(() => {});
     if (!clientRef) return;
     clearTimeout(publishTimer);
@@ -643,7 +680,16 @@ function nowPlayingEmbed(guildId) {
         new ButtonBuilder().setCustomId('music:stop')
             .setLabel('⏹ Parar').setStyle(ButtonStyle.Danger)
     );
-    return { embeds: [embed], components: [row] };
+    const volumeRow = new ActionRowBuilder().addComponents(
+        new ButtonBuilder().setCustomId('music:voldown')
+            .setLabel('🔉 Volume -').setStyle(ButtonStyle.Secondary),
+        new ButtonBuilder().setCustomId('music:volup')
+            .setLabel('🔊 Volume +').setStyle(ButtonStyle.Secondary),
+        new ButtonBuilder().setCustomId('music:loop')
+            .setLabel(queue.loop ? '🔁 Repetir: ligado' : '🔁 Repetir')
+            .setStyle(ButtonStyle.Secondary)
+    );
+    return { embeds: [embed], components: [row, volumeRow] };
 }
 
 async function handleButton(interaction) {
