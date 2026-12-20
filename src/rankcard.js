@@ -2,6 +2,7 @@
 // streak/top/barra) com o card anime (avatar grande à esquerda,
 // fundo escuro). XP vem do tempo em call: 1 minuto = 10 XP.
 const { createCanvas, loadImage } = require('@napi-rs/canvas');
+const { GIFEncoder, quantize, applyPalette } = require('gifenc');
 
 const XP_PER_MINUTE = 10;
 
@@ -60,14 +61,20 @@ function roundRect(ctx, x, y, w, h, r) {
 }
 
 async function renderRankCard({
-    displayName, avatarUrl, seconds, rank, totalRanked, streak
+    displayName, avatarUrl, avatarImage, seconds, rank, totalRanked, streak,
+    animation = 1, shine = -1, pulse = 1
 }) {
     const W = 1000;
     const H = 320;
     const canvas = createCanvas(W, H);
     const ctx = canvas.getContext('2d');
 
-    // Fundo: gradiente escuro roxo/rosa/azul com brilhos (mix dos dois).
+    // Sem fundo atrás: fora do card é transparente; o gradiente
+    // escuro roxo/rosa/azul fica só dentro do painel arredondado.
+    ctx.clearRect(0, 0, W, H);
+    ctx.save();
+    roundRect(ctx, 8, 8, W - 16, H - 16, 40);
+    ctx.clip();
     const bg = ctx.createLinearGradient(0, 0, W, H);
     bg.addColorStop(0, '#2a1638');
     bg.addColorStop(0.45, '#4a1e4d');
@@ -75,9 +82,9 @@ async function renderRankCard({
     ctx.fillStyle = bg;
     ctx.fillRect(0, 0, W, H);
     for (const [x, y, r, color] of [
-        [120, 40, 220, 'rgba(232,67,147,0.35)'],
-        [880, 300, 260, 'rgba(84,140,255,0.30)'],
-        [620, 0, 180, 'rgba(121,84,196,0.35)']
+        [120, 40, 220, `rgba(232,67,147,${0.35 * pulse})`],
+        [880, 300, 260, `rgba(84,140,255,${0.30 * pulse})`],
+        [620, 0, 180, `rgba(121,84,196,${0.35 * pulse})`]
     ]) {
         const glow = ctx.createRadialGradient(x, y, 0, x, y, r);
         glow.addColorStop(0, color);
@@ -90,7 +97,9 @@ async function renderRankCard({
     roundRect(ctx, 24, 24, W - 48, H - 48, 36);
     ctx.fillStyle = 'rgba(255,255,255,0.10)';
     ctx.fill();
-    ctx.strokeStyle = 'rgba(255,255,255,0.25)';
+    ctx.restore();
+    roundRect(ctx, 8, 8, W - 16, H - 16, 40);
+    ctx.strokeStyle = 'rgba(255,255,255,0.35)';
     ctx.lineWidth = 2;
     ctx.stroke();
 
@@ -103,7 +112,9 @@ async function renderRankCard({
     ctx.clip();
     ctx.fillStyle = '#7954c4';
     ctx.fillRect(ax, ay, as, as);
-    if (avatarUrl) {
+    if (avatarImage) {
+        ctx.drawImage(avatarImage, ax, ay, as, as);
+    } else if (avatarUrl) {
         try {
             const response = await fetch(avatarUrl);
             if (response.ok) {
@@ -165,7 +176,7 @@ async function renderRankCard({
     roundRect(ctx, bx, by, bwBar, 20, 10);
     ctx.fillStyle = 'rgba(255,255,255,0.22)';
     ctx.fill();
-    const filled = Math.max(20, bwBar * Math.min(1, info.progress));
+    const filled = Math.max(20, bwBar * Math.min(1, info.progress) * animation);
     const barGradient = ctx.createLinearGradient(bx, 0, bx + bwBar, 0);
     barGradient.addColorStop(0, '#e84393');
     barGradient.addColorStop(1, '#7b61ff');
@@ -181,7 +192,65 @@ async function renderRankCard({
     const pct = `${Math.floor(info.progress * 100)}%`;
     ctx.fillText(pct, bx + bwBar - ctx.measureText(pct).width, by + 52);
 
+    if (shine >= 0) {
+        ctx.save();
+        roundRect(ctx, 8, 8, W - 16, H - 16, 40);
+        ctx.clip();
+        const sx = -220 + shine * (W + 440);
+        const band = ctx.createLinearGradient(sx, 0, sx + 220, 0);
+        band.addColorStop(0, 'rgba(255,255,255,0)');
+        band.addColorStop(0.5, 'rgba(255,255,255,0.16)');
+        band.addColorStop(1, 'rgba(255,255,255,0)');
+        ctx.fillStyle = band;
+        ctx.transform(1, 0, -0.35, 1, 0, 0);
+        ctx.fillRect(sx, 0, 220, H);
+        ctx.restore();
+    }
+
+    return canvas;
+}
+
+async function renderRankCardPng(data) {
+    const canvas = await renderRankCard(data);
     return canvas.toBuffer('image/png');
+}
+
+// GIF animado: barra de XP enchendo, brilho varrendo o card e os
+// glows pulsando, em loop. Fundo transparente fora do card.
+async function renderRankCardGif(data) {
+    let avatarImage = null;
+    if (data.avatarUrl) {
+        try {
+            const response = await fetch(data.avatarUrl);
+            if (response.ok) {
+                avatarImage = await loadImage(
+                    Buffer.from(await response.arrayBuffer()));
+            }
+        } catch { /* sem avatar */ }
+    }
+    const frames = 30;
+    const gif = GIFEncoder();
+    for (let frame = 0; frame < frames; frame++) {
+        const t = frame / (frames - 1);
+        const ease = 1 - Math.pow(1 - Math.min(1, t * 1.6), 3);
+        const canvas = await renderRankCard({
+            ...data,
+            avatarImage,
+            animation: ease,
+            shine: t,
+            pulse: 0.8 + 0.35 * Math.sin(t * Math.PI * 2)
+        });
+        const ctx = canvas.getContext('2d');
+        const { data: pixels, width, height } =
+            ctx.getImageData(0, 0, canvas.width, canvas.height);
+        const palette = quantize(pixels, 256, { format: 'rgba4444' });
+        const index = applyPalette(pixels, palette, 'rgba4444');
+        gif.writeFrame(index, width, height, {
+            palette, delay: 70, transparent: true, repeat: 0
+        });
+    }
+    gif.finish();
+    return Buffer.from(gif.bytes());
 }
 
 module.exports = {
@@ -191,5 +260,6 @@ module.exports = {
     xpFromSeconds,
     streakFromDays,
     todaySaoPaulo,
-    renderRankCard
+    renderRankCard: renderRankCardPng,
+    renderRankCardGif
 };

@@ -9,7 +9,7 @@ const {
 const db = require('./database');
 const { CATEGORIES, settingsFor, activeCategories } = require('./audit/core');
 const { autoEnabled, syncSessions, liveSeconds } = require('./voice');
-const { renderRankCard, streakFromDays, todaySaoPaulo } = require('./rankcard');
+const { renderRankCardGif, streakFromDays, todaySaoPaulo } = require('./rankcard');
 
 const commands = [
     new SlashCommandBuilder()
@@ -274,7 +274,7 @@ function registerCommands(client) {
                         SELECT day FROM voice_daily
                         WHERE guild_id = ? AND user_id = ? AND seconds > 0
                     `).all(guild, target.id).map(r => r.day);
-                    const card = await renderRankCard({
+                    const card = await renderRankCardGif({
                         displayName: member?.displayName ?? target.username,
                         avatarUrl: target.displayAvatarURL({ size: 256, extension: 'png' }),
                         seconds: totals.get(target.id) ?? 0,
@@ -283,7 +283,7 @@ function registerCommands(client) {
                         streak: streakFromDays(days, todaySaoPaulo())
                     });
                     return i.reply({
-                        files: [new AttachmentBuilder(card, { name: 'gael-rank.png' })],
+                        files: [new AttachmentBuilder(card, { name: 'gael-rank.gif' })],
                         allowedMentions: { parse: [] }
                     });
                 }

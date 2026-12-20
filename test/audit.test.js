@@ -518,3 +518,13 @@ test('card de rank: nível, XP, streak e PNG gerado', async () => {
     assert.equal(png.subarray(0, 4).toString('hex'), '89504e47');
     assert.ok(png.length > 5000);
 });
+
+test('card de rank animado gera GIF', async () => {
+    const { renderRankCardGif } = require('../src/rankcard');
+    const gif = await renderRankCardGif({
+        displayName: 'ryuiex', avatarUrl: null, seconds: 3600,
+        rank: 2, totalRanked: 10, streak: 3
+    });
+    assert.equal(gif.subarray(0, 6).toString(), 'GIF89a');
+    assert.ok(gif.length > 10000);
+});
