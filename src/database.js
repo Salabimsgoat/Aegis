@@ -48,6 +48,14 @@ db.exec(`
         PRIMARY KEY (guild_id, user_id)
     );
 
+    CREATE TABLE IF NOT EXISTS voice_daily (
+        guild_id TEXT NOT NULL,
+        user_id TEXT NOT NULL,
+        day TEXT NOT NULL,
+        seconds INTEGER DEFAULT 0,
+        PRIMARY KEY (guild_id, user_id, day)
+    );
+
     CREATE TABLE IF NOT EXISTS rank_boards (
         guild_id TEXT PRIMARY KEY,
         channel_id TEXT NOT NULL,

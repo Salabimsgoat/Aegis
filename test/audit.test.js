@@ -501,3 +501,20 @@ test('quadro de rank se atualiza sozinho editando a mensagem', async () => {
     assert.ok(edited);
     assert.match(edited.embeds[0].data.description, /@Champion.*61.*pts \(1h 1min\)/);
 });
+
+test('card de rank: nível, XP, streak e PNG gerado', async () => {
+    const { levelFromXp, xpFromSeconds, streakFromDays, renderRankCard } =
+        require('../src/rankcard');
+    assert.equal(xpFromSeconds(3600), 600);
+    assert.equal(levelFromXp(0).level, 1);
+    assert.ok(levelFromXp(600).level >= 3);
+    assert.equal(streakFromDays(
+        ['2026-12-18', '2026-12-19', '2026-12-20'], '2026-12-20'), 3);
+    assert.equal(streakFromDays(['2026-12-18'], '2026-12-20'), 0);
+    const png = await renderRankCard({
+        displayName: 'ryuiex', avatarUrl: null, seconds: 36000,
+        rank: 1, totalRanked: 41, streak: 14
+    });
+    assert.equal(png.subarray(0, 4).toString('hex'), '89504e47');
+    assert.ok(png.length > 5000);
+});

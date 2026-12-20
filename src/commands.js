@@ -1,6 +1,7 @@
 const {
     SlashCommandBuilder,
     EmbedBuilder,
+    AttachmentBuilder,
     PermissionFlagsBits,
     ChannelType
 } = require('discord.js');
@@ -8,6 +9,7 @@ const {
 const db = require('./database');
 const { CATEGORIES, settingsFor, activeCategories } = require('./audit/core');
 const { autoEnabled, syncSessions, liveSeconds } = require('./voice');
+const { renderRankCard, streakFromDays, todaySaoPaulo } = require('./rankcard');
 
 const commands = [
     new SlashCommandBuilder()
@@ -20,7 +22,12 @@ const commands = [
 
     new SlashCommandBuilder()
         .setName('perfil')
-        .setDescription('Veja suas horas em call'),
+        .setDescription('Card de nível, XP e ranking de voz')
+        .addUserOption(option =>
+            option.setName('usuario')
+                .setDescription('Ver o card de outra pessoa')
+                .setRequired(false)
+        ),
 
     new SlashCommandBuilder()
         .setName('participar')
@@ -249,23 +256,35 @@ function registerCommands(client) {
                 }
 
                 case 'perfil': {
-                    const stats = db.prepare(`
-                        SELECT total_seconds FROM voice_stats
-                        WHERE guild_id = ? AND user_id = ?
-                    `).get(guild, user);
-
-                    const embed = new EmbedBuilder()
-                        .setColor('#7954C4')
-                        .setTitle('Gael • Seu perfil')
-                        .setThumbnail(i.user.displayAvatarURL())
-                        .addFields({
-                            name: 'Tempo em voz',
-                            value: formatTime(stats?.total_seconds || 0)
-                        });
-
+                    const target = i.options.getUser('usuario') ?? i.user;
+                    const member = await i.guild.members
+                        .fetch(target.id).catch(() => null);
+                    const totals = new Map(db.prepare(`
+                        SELECT user_id, total_seconds FROM voice_stats
+                        WHERE guild_id = ?
+                    `).all(guild).map(r => [r.user_id, r.total_seconds]));
+                    for (const [userId, seconds] of liveSeconds(guild)) {
+                        totals.set(userId, (totals.get(userId) ?? 0) + seconds);
+                    }
+                    const sorted = [...totals.entries()]
+                        .filter(([, seconds]) => seconds > 0)
+                        .sort((a, b) => b[1] - a[1]);
+                    const position = sorted.findIndex(([id]) => id === target.id);
+                    const days = db.prepare(`
+                        SELECT day FROM voice_daily
+                        WHERE guild_id = ? AND user_id = ? AND seconds > 0
+                    `).all(guild, target.id).map(r => r.day);
+                    const card = await renderRankCard({
+                        displayName: member?.displayName ?? target.username,
+                        avatarUrl: target.displayAvatarURL({ size: 256, extension: 'png' }),
+                        seconds: totals.get(target.id) ?? 0,
+                        rank: position >= 0 ? position + 1 : sorted.length + 1,
+                        totalRanked: Math.max(sorted.length, 1),
+                        streak: streakFromDays(days, todaySaoPaulo())
+                    });
                     return i.reply({
-                        embeds: [embed],
-                        ephemeral: true
+                        files: [new AttachmentBuilder(card, { name: 'gael-rank.png' })],
+                        allowedMentions: { parse: [] }
                     });
                 }
 

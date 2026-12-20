@@ -1,5 +1,6 @@
 const db = require('./database');
 const { logVoiceTransition } = require('./audit/voice');
+const { todaySaoPaulo } = require('./rankcard');
 
 const sessions = new Map();
 const SAVE_INTERVAL = 60 * 1000;
@@ -13,6 +14,13 @@ const saveTime = db.prepare(`
     ON CONFLICT(guild_id, user_id)
     DO UPDATE SET
         total_seconds = total_seconds + excluded.total_seconds
+`);
+
+const saveDaily = db.prepare(`
+    INSERT INTO voice_daily (guild_id, user_id, day, seconds)
+    VALUES (?, ?, ?, ?)
+    ON CONFLICT(guild_id, user_id, day)
+    DO UPDATE SET seconds = seconds + excluded.seconds
 `);
 
 const allowedChannel = db.prepare(`
@@ -88,6 +96,12 @@ function flushSession(key, state) {
         saveTime.run(
             session.guildId,
             session.userId,
+            seconds
+        );
+        saveDaily.run(
+            session.guildId,
+            session.userId,
+            todaySaoPaulo(),
             seconds
         );
 
