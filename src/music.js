@@ -37,13 +37,15 @@ function formatDuration(seconds) {
 }
 
 async function ensureYtDlp() {
-    if (fs.existsSync(YTDLP_PATH)) return YTDLP_PATH;
+    const marker = `${YTDLP_PATH}.musl`;
+    if (fs.existsSync(YTDLP_PATH) && fs.existsSync(marker)) return YTDLP_PATH;
     fs.mkdirSync(path.dirname(YTDLP_PATH), { recursive: true });
     const response = await fetch(
-        'https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp_linux');
+        'https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp_musllinux');
     if (!response.ok) throw new Error('Não consegui baixar o yt-dlp.');
     fs.writeFileSync(YTDLP_PATH, Buffer.from(await response.arrayBuffer()));
     fs.chmodSync(YTDLP_PATH, 0o755);
+    fs.writeFileSync(marker, 'musl');
     return YTDLP_PATH;
 }
 
