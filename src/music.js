@@ -39,40 +39,56 @@ function formatDuration(seconds) {
 
 let ytDlpReady = null;
 
-async function downloadYtDlp() {
-    const marker = `${YTDLP_PATH}.musl`;
+function ytDlpTest() {
+    return new Promise(resolve => {
+        const tmpDir = path.join(DATA_DIR, 'tmp');
+        fs.mkdirSync(tmpDir, { recursive: true });
+        execFile(YTDLP_PATH, ['--version'],
+            { timeout: 20000, env: { ...process.env, TMPDIR: tmpDir } },
+            (error, stdout, stderr) => resolve({
+                ok: !error,
+                detail: String(stderr || error?.message || '').trim()
+                    .split('\n').slice(-2).join(' ')
+            }));
+    });
+}
+
+async function downloadYtDlpVariant(asset) {
     fs.mkdirSync(path.dirname(YTDLP_PATH), { recursive: true });
     const response = await fetch(
-        'https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp_musllinux');
-    if (!response.ok) throw new Error('Não consegui baixar o yt-dlp.');
+        `https://github.com/yt-dlp/yt-dlp/releases/latest/download/${asset}`);
+    if (!response.ok) throw new Error(`download ${asset}: HTTP ${response.status}`);
     const tmp = `${YTDLP_PATH}.tmp`;
     fs.writeFileSync(tmp, Buffer.from(await response.arrayBuffer()));
     fs.chmodSync(tmp, 0o755);
     fs.renameSync(tmp, YTDLP_PATH);
-    fs.writeFileSync(marker, 'musl');
-}
-
-function ytDlpWorks() {
-    return new Promise(resolve => {
-        execFile(YTDLP_PATH, ['--version'], { timeout: 15000 },
-            error => resolve(!error));
-    });
 }
 
 async function ensureYtDlp(force = false) {
     if (ytDlpReady && !force) return ytDlpReady;
     ytDlpReady = (async () => {
-        const marker = `${YTDLP_PATH}.musl`;
-        const present = fs.existsSync(YTDLP_PATH)
-            && fs.existsSync(marker)
-            && fs.statSync(YTDLP_PATH).size > 1024 * 1024;
-        if (force || !present || !(await ytDlpWorks())) {
-            await downloadYtDlp();
-            if (!(await ytDlpWorks())) {
-                throw new Error('yt-dlp baixado mas não executou.');
+        if (!force && fs.existsSync(YTDLP_PATH)
+            && fs.statSync(YTDLP_PATH).size > 1024 * 1024) {
+            const test = await ytDlpTest();
+            if (test.ok) return YTDLP_PATH;
+            console.error('[MUSIC] yt-dlp atual não executa:', test.detail);
+        }
+        const errors = [];
+        for (const asset of ['yt-dlp_musllinux', 'yt-dlp_linux']) {
+            try {
+                await downloadYtDlpVariant(asset);
+                const test = await ytDlpTest();
+                if (test.ok) {
+                    console.log('[MUSIC] yt-dlp ok:', asset);
+                    return YTDLP_PATH;
+                }
+                errors.push(`${asset}: ${test.detail}`);
+                console.error('[MUSIC] yt-dlp não executou:', asset, test.detail);
+            } catch (error) {
+                errors.push(`${asset}: ${error.message}`);
             }
         }
-        return YTDLP_PATH;
+        throw new Error(`yt-dlp não executou (${errors.join(' | ')})`);
     })();
     ytDlpReady.catch(() => { ytDlpReady = null; });
     return ytDlpReady;
@@ -103,14 +119,14 @@ function runYtDlp(args, timeoutMs = 45000) {
     return new Promise(async (resolve, reject) => {
         const bin = await ensureYtDlp().catch(reject);
         if (!bin) return;
-        execFile(bin, args, { timeout: timeoutMs, maxBuffer: 8 * 1024 * 1024 },
+        execFile(bin, args, { timeout: timeoutMs, maxBuffer: 8 * 1024 * 1024, env: { ...process.env, TMPDIR: path.join(DATA_DIR, 'tmp') } },
             async (error, stdout, stderr) => {
                 if (error?.code === 'ENOENT') {
                     // Binário sumiu/corrompeu: baixa de novo e tenta 1x.
                     try {
                         const fresh = await ensureYtDlp(true);
                         execFile(fresh, args,
-                            { timeout: timeoutMs, maxBuffer: 8 * 1024 * 1024 },
+                            { timeout: timeoutMs, maxBuffer: 8 * 1024 * 1024, env: { ...process.env, TMPDIR: path.join(DATA_DIR, 'tmp') } },
                             (retryError, retryStdout, retryStderr) => {
                                 if (retryError) {
                                     reject(new Error(String(
