@@ -256,6 +256,9 @@ function registerCommands(client) {
                 }
 
                 case 'perfil': {
+                    // Gerar o GIF leva mais de 3s na hospedagem:
+                    // adia a resposta para o Discord não desistir.
+                    await i.deferReply();
                     const target = i.options.getUser('usuario') ?? i.user;
                     const member = await i.guild.members
                         .fetch(target.id).catch(() => null);
@@ -282,7 +285,7 @@ function registerCommands(client) {
                         totalRanked: Math.max(sorted.length, 1),
                         streak: streakFromDays(days, todaySaoPaulo())
                     });
-                    return i.reply({
+                    return i.editReply({
                         files: [new AttachmentBuilder(card, { name: 'gael-rank.gif' })],
                         allowedMentions: { parse: [] }
                     });
@@ -367,7 +370,9 @@ function registerCommands(client) {
         } catch (error) {
             console.error(error.message);
 
-            if (!i.replied && !i.deferred) {
+            if (i.deferred && !i.replied) {
+                await i.editReply('Ocorreu um erro.').catch(() => {});
+            } else if (!i.replied) {
                 await i.reply({
                     content: 'Ocorreu um erro.',
                     ephemeral: true
