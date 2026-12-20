@@ -233,13 +233,25 @@ function registerCommands(client) {
         try {
             switch (i.commandName) {
                 case 'hub':
-                case 'painel':
+                case 'painel': {
+                    // Abre a Activity rápido; se o Discord demorar ou
+                    // recusar, cai para o painel no chat antes de a
+                    // interação expirar (3s).
                     try {
-                        return await i.launchActivity();
-                    } catch {
-                        // Activity indisponível: cai para o painel no chat.
-                        return music.openDashboard(i);
+                        await Promise.race([
+                            i.launchActivity(),
+                            new Promise((_, reject) => setTimeout(
+                                () => reject(new Error('timeout')), 1500))
+                        ]);
+                        return;
+                    } catch (error) {
+                        console.error('[HUB]', error.message);
+                        if (!i.replied && !i.deferred) {
+                            return music.openDashboard(i).catch(() => {});
+                        }
+                        return;
                     }
+                }
 
                 case 'tocar': {
                     const voiceChannel = i.member.voice?.channel;
