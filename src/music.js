@@ -47,6 +47,27 @@ async function ensureYtDlp() {
     return YTDLP_PATH;
 }
 
+const FFMPEG_PATH = path.join(DATA_DIR, 'bin', 'ffmpeg');
+
+async function ensureFfmpeg() {
+    if (fs.existsSync(FFMPEG_PATH)) return FFMPEG_PATH;
+    try {
+        const bundled = require('ffmpeg-static');
+        if (bundled && fs.existsSync(bundled)) return bundled;
+    } catch { /* baixa abaixo */ }
+    // O npm da hospedagem bloqueia o script que baixa o ffmpeg,
+    // então o próprio bot baixa o binário na primeira música.
+    fs.mkdirSync(path.dirname(FFMPEG_PATH), { recursive: true });
+    const response = await fetch(
+        'https://github.com/eugeneware/ffmpeg-static/releases/download/b6.1.1/ffmpeg-linux-x64.gz');
+    if (!response.ok) throw new Error('Não consegui baixar o ffmpeg.');
+    const zlib = require('zlib');
+    const buffer = zlib.gunzipSync(Buffer.from(await response.arrayBuffer()));
+    fs.writeFileSync(FFMPEG_PATH, buffer);
+    fs.chmodSync(FFMPEG_PATH, 0o755);
+    return FFMPEG_PATH;
+}
+
 function runYtDlp(args, timeoutMs = 45000) {
     return new Promise(async (resolve, reject) => {
         const bin = await ensureYtDlp().catch(reject);
@@ -130,7 +151,7 @@ async function playNext(queue) {
             '--no-playlist', '--no-warnings',
             '-f', 'bestaudio/best', '-o', '-', queue.current.url
         ], { stdio: ['ignore', 'pipe', 'ignore'] });
-        const ffmpegPath = require('ffmpeg-static');
+        const ffmpegPath = await ensureFfmpeg();
         const ffmpeg = spawn(ffmpegPath, [
             '-i', 'pipe:0', '-analyzeduration', '0', '-loglevel', 'error',
             '-f', 's16le', '-ar', '48000', '-ac', '2', 'pipe:1'
