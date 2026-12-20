@@ -278,6 +278,7 @@ function registerCommands(client) {
                         WHERE guild_id = ? AND user_id = ? AND seconds > 0
                     `).all(guild, target.id).map(r => r.day);
                     const card = await renderRankCardGif({
+                        userId: target.id,
                         displayName: member?.displayName ?? target.username,
                         avatarUrl: target.displayAvatarURL({ size: 256, extension: 'png' }),
                         seconds: totals.get(target.id) ?? 0,

@@ -61,7 +61,8 @@ function roundRect(ctx, x, y, w, h, r) {
 }
 
 async function renderRankCard({
-    displayName, avatarUrl, avatarImage, seconds, rank, totalRanked, streak,
+    displayName, avatarUrl, avatarImage, backgroundImage,
+    seconds, rank, totalRanked, streak,
     animation = 1, shine = -1, pulse = 1
 }) {
     const W = 1000;
@@ -81,6 +82,17 @@ async function renderRankCard({
     bg.addColorStop(1, '#1d2a52');
     ctx.fillStyle = bg;
     ctx.fillRect(0, 0, W, H);
+    if (backgroundImage) {
+        // Fundo animado personalizado (frames do vídeo) com véu
+        // escuro para o texto continuar legível.
+        ctx.drawImage(backgroundImage, 0, 0, W, H);
+        const veil = ctx.createLinearGradient(0, 0, W, 0);
+        veil.addColorStop(0, 'rgba(10,6,24,0.55)');
+        veil.addColorStop(0.55, 'rgba(10,6,24,0.45)');
+        veil.addColorStop(1, 'rgba(10,6,24,0.25)');
+        ctx.fillStyle = veil;
+        ctx.fillRect(0, 0, W, H);
+    }
     for (const [x, y, r, color] of [
         [120, 40, 220, `rgba(232,67,147,${0.35 * pulse})`],
         [880, 300, 260, `rgba(84,140,255,${0.30 * pulse})`],
@@ -217,7 +229,29 @@ async function renderRankCardPng(data) {
 
 // GIF animado: barra de XP enchendo, brilho varrendo o card e os
 // glows pulsando, em loop. Fundo transparente fora do card.
+const THEMES = {
+    '1524775374809202819': 'goku', // salabim
+    '1509917907822317702': 'sung' // mimas
+};
+
+async function loadBackgroundFrames(theme) {
+    if (!theme) return [];
+    const fs = require('fs');
+    const path = require('path');
+    // Frames guardados em base64 (um por linha) para caberem no repo.
+    const file = path.join(__dirname, '..', 'assets', 'cards', `${theme}.b64`);
+    try {
+        const lines = fs.readFileSync(file, 'utf8').trim().split('\n');
+        return await Promise.all(lines.map(line =>
+            loadImage(Buffer.from(line, 'base64'))));
+    } catch {
+        return [];
+    }
+}
+
 async function renderRankCardGif(data) {
+    const backgroundFrames = await loadBackgroundFrames(
+        data.theme ?? THEMES[data.userId]);
     let avatarImage = null;
     if (data.avatarUrl) {
         try {
@@ -237,6 +271,9 @@ async function renderRankCardGif(data) {
         const canvas = await renderRankCard({
             ...data,
             avatarImage,
+            backgroundImage: backgroundFrames.length
+                ? backgroundFrames[frame % backgroundFrames.length]
+                : null,
             animation: ease,
             shine: t,
             pulse: 0.8 + 0.35 * Math.sin(t * Math.PI * 2)
@@ -265,5 +302,6 @@ module.exports = {
     streakFromDays,
     todaySaoPaulo,
     renderRankCard: renderRankCardPng,
-    renderRankCardGif
+    renderRankCardGif,
+    THEMES
 };
