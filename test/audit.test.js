@@ -373,3 +373,51 @@ test('/config sem opções: nenhum campo obrigatório e acha o #log restrito', (
     };
     assert.equal(findLogChannel(guild, 'bot').name, '✦・log');
 });
+
+test('repasse: mensagem do canal de log vai para o servidor privado', async () => {
+    const { relayMessage } = require('../src/audit/relay');
+    const sent = [];
+    const destination = {
+        isTextBased: () => true,
+        send: async payload => { sent.push(payload); }
+    };
+    const client = {
+        user: { id: 'gael' },
+        channels: { fetch: async () => destination }
+    };
+    process.env.SOURCE_GUILD_ID = 'origem';
+    process.env.LOG_CHANNEL_ID = 'log';
+    const db = require('../src/database');
+    db.prepare(`INSERT INTO audit_settings
+        (guild_id, channel_id, reports_enabled, enabled,
+         authorized_by, authorized_at)
+        VALUES ('origem', 'log', 1, 1, 'dono', 1)
+        ON CONFLICT(guild_id) DO UPDATE SET
+            channel_id='log', reports_enabled=1, enabled=1`).run();
+    db.prepare(`INSERT INTO log_links (guild_id, destination_id, enabled)
+        VALUES ('origem', 'destino', 1)
+        ON CONFLICT(guild_id) DO UPDATE SET
+            destination_id='destino', enabled=1`).run();
+    const message = {
+        guildId: 'origem', channelId: 'log',
+        author: { id: 'aurora' },
+        content: '@ryuiex mensagem deletada',
+        embeds: [{ data: { title: 'Log', description: 'detalhes' } }],
+        attachments: new Map([['1', {
+            name: 'deleted.log', size: 10, url: 'https://exemplo/deleted.log'
+        }]])
+    };
+    const fakeFetch = async () => ({
+        ok: true, arrayBuffer: async () => new TextEncoder().encode('conteudo').buffer
+    });
+    assert.equal(await relayMessage(client, message, fakeFetch), true);
+    assert.equal(sent.length, 1);
+    assert.equal(sent[0].content, '@ryuiex mensagem deletada');
+    assert.equal(sent[0].embeds.length, 1);
+    assert.equal(sent[0].files.length, 1);
+    assert.deepEqual(sent[0].allowedMentions, { parse: [] });
+    // A própria mensagem do Gael nunca é repassada (sem loop).
+    assert.equal(await relayMessage(client,
+        { ...message, author: { id: 'gael' } }, fakeFetch), false);
+    assert.equal(sent.length, 1);
+});

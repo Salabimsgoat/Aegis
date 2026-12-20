@@ -47,6 +47,9 @@ const client = new Client({
         GatewayIntentBits.Guilds,
         GatewayIntentBits.GuildMembers,
         GatewayIntentBits.GuildMessages,
+        // Necessário para ler e repassar as mensagens do canal de
+        // logs (conteúdo/embeds/anexos do bot de logs existente).
+        GatewayIntentBits.MessageContent,
         GatewayIntentBits.GuildVoiceStates,
         GatewayIntentBits.GuildModeration
     ],

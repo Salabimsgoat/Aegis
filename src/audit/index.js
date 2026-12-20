@@ -5,6 +5,7 @@ const { registerMembersAudit } = require('./members');
 const { registerMessagesAudit } = require('./messages');
 const { registerChannelsAudit } = require('./channels');
 const { registerRolesAudit } = require('./roles');
+const { registerRelay } = require('./relay');
 const { startRetentionJob, stopRetentionJob } = require('./core');
 
 function registerAudit(client) {
@@ -12,6 +13,7 @@ function registerAudit(client) {
     registerMessagesAudit(client);
     registerChannelsAudit(client);
     registerRolesAudit(client);
+    registerRelay(client);
 }
 
 module.exports = {

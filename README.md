@@ -118,3 +118,8 @@ Cobrem diffs de permissões/cargos/canais, formatação de duração, retenção
 e expurgo com banco temporário, identificação de executor só com
 confirmação dos Audit Logs e a garantia de que conteúdo de mensagem não é
 persistido.
+
+
+## Repasse do canal de logs
+
+Depois do `/config`, tudo que o bot de logs existente publica no canal de log restrito do servidor de origem (`LOG_CHANNEL_ID`) é repassado como está — texto, embeds e anexos (`.log`/`.json` incluídos) — para o canal do servidor privado (`DESTINATION_CHANNEL_ID`). O Gael não repassa as próprias mensagens, não pinga ninguém no destino e não grava esse conteúdo no banco. Requer a **Message Content Intent** ativada no Developer Portal.
