@@ -307,7 +307,18 @@ function getQueue(guildId) {
             idleTimer: null,
             processes: []
         };
-        player.on(AudioPlayerStatus.Idle, () => playNext(queue));
+        player.on(AudioPlayerStatus.Idle, () => {
+            const playedMs = queue.startedAt
+                ? Date.now() - queue.startedAt : Infinity;
+            if (queue.current && playedMs < 8000
+                && queue.forcePipe !== queue.current.url) {
+                console.error('[MUSIC] stream acabou cedo, fallback pipe');
+                queue.forcePipe = queue.current.url;
+                queue.tracks.unshift(queue.current);
+                queue.current = null;
+            }
+            playNext(queue);
+        });
         player.on('error', error => {
             console.error('[MUSIC]', error.message);
             playNext(queue);
@@ -341,18 +352,20 @@ async function playNext(queue) {
     clearTimeout(queue.idleTimer);
     try {
         const ffmpegPath = await ensureFfmpeg();
-        const streamUrl = await streamUrlFor(queue.current.url)
-            .catch(() => null);
+        const streamUrl = queue.forcePipe === queue.current.url
+            ? null
+            : await streamUrlFor(queue.current.url).catch(() => null);
         let ffmpeg;
         if (streamUrl) {
             // ffmpeg lê direto da URL: sem baixar pelo yt-dlp no meio.
             ffmpeg = spawn(ffmpegPath, [
+                '-user_agent', 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)',
                 '-reconnect', '1', '-reconnect_streamed', '1',
                 '-reconnect_delay_max', '5',
-                '-probesize', '32k', '-analyzeduration', '0',
+                '-probesize', '1M', '-analyzeduration', '1000000',
                 '-i', streamUrl, '-loglevel', 'error',
                 '-f', 's16le', '-ar', '48000', '-ac', '2', 'pipe:1'
-            ], { stdio: ['ignore', 'pipe', 'ignore'] });
+            ], { stdio: ['ignore', 'pipe', 'pipe'] });
             queue.processes = [ffmpeg];
         } else {
             const bin = await ensureYtDlp();
@@ -361,9 +374,10 @@ async function playNext(queue) {
                 '-f', 'bestaudio/best', '-o', '-', queue.current.url
             ], { stdio: ['ignore', 'pipe', 'ignore'] });
             ffmpeg = spawn(ffmpegPath, [
-                '-i', 'pipe:0', '-analyzeduration', '0', '-loglevel', 'error',
+                '-probesize', '1M', '-analyzeduration', '1000000',
+                '-i', 'pipe:0', '-loglevel', 'error',
                 '-f', 's16le', '-ar', '48000', '-ac', '2', 'pipe:1'
-            ], { stdio: ['pipe', 'pipe', 'ignore'] });
+            ], { stdio: ['pipe', 'pipe', 'pipe'] });
             ytdlp.stdout.pipe(ffmpeg.stdin);
             ffmpeg.stdin.on('error', () => {});
             queue.processes = [ytdlp, ffmpeg];
@@ -372,6 +386,33 @@ async function playNext(queue) {
         if (queue.tracks[0]) {
             streamUrlFor(queue.tracks[0].url).catch(() => {});
         }
+        let ffmpegError = '';
+        ffmpeg.stderr.on('data', chunk => {
+            ffmpegError = (ffmpegError + chunk).slice(-500);
+        });
+        const trackUrl = queue.current.url;
+        let gotAudio = false;
+        ffmpeg.stdout.once('data', () => { gotAudio = true; });
+        // Se não sair som em 10s, tenta de novo pelo caminho antigo
+        // (yt-dlp baixando e repassando), uma única vez por música.
+        const watchdog = setTimeout(() => {
+            if (!gotAudio && queue.current?.url === trackUrl
+                && queue.forcePipe !== trackUrl) {
+                console.error('[MUSIC] sem áudio, fallback pipe:',
+                    ffmpegError.trim().split('\n').slice(-1)[0] || '');
+                queue.forcePipe = trackUrl;
+                queue.tracks.unshift(queue.current);
+                queue.current = null;
+                playNext(queue);
+            }
+        }, 10000);
+        watchdog.unref?.();
+        ffmpeg.on('close', code => {
+            if (code && ffmpegError) {
+                console.error('[MUSIC] ffmpeg saiu', code,
+                    ffmpegError.trim().split('\n').slice(-1)[0]);
+            }
+        });
         const resource = createAudioResource(ffmpeg.stdout, {
             inputType: StreamType.Raw,
             inlineVolume: true
