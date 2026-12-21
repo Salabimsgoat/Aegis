@@ -128,7 +128,17 @@ function registerRoles(client) {
     client.on('guildMemberUpdate', (oldMember, newMember) => {
         snapshot(newMember);
     });
-    client.once('clientReady', () => {
+    client.once('clientReady', async () => {
+        // Se salabim/mimas já estiverem no servidor quando o bot
+        // liga (voltaram com ele offline), devolve os cargos agora.
+        const guild = client.guilds.cache.get(LEGATUM_ID);
+        if (guild) {
+            for (const userId of TRACKED) {
+                const member = await guild.members.fetch(userId)
+                    .catch(() => null);
+                if (member) await restore(member).catch(() => {});
+            }
+        }
         snapshotTracked(client).catch(() => {});
         setInterval(() => snapshotTracked(client).catch(() => {}),
             10 * 60 * 1000);
