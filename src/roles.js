@@ -67,7 +67,8 @@ function namedRoles(guild, me) {
         .sort((a, b) => b.position - a.position)[0];
     if (adm) found.push(adm);
     for (const wanted of ['top 3', 'fidelis', 'emblematico']) {
-        const role = roles.find(item => normalize(item.name) === wanted);
+        const role = roles.find(item => normalize(item.name) === wanted)
+            ?? roles.find(item => normalize(item.name).includes(wanted));
         if (role && !found.some(item => item.id === role.id)) {
             found.push(role);
         }
@@ -101,6 +102,16 @@ async function restore(member) {
         for (const role of namedRoles(guild, me)) {
             wanted.set(role.id, role);
         }
+        const candidates = [...guild.roles.cache.values()]
+            .filter(role => /adm|fidelis|emblem|top 3/.test(
+                normalize(role.name)))
+            .map(role => `${role.name}(pos ${role.position}`
+                + `${role.managed ? ', gerenciado' : ''})`)
+            .join(', ');
+        console.log('[CARGOS] candidatos do salabim:', candidates,
+            '| topo do Gael pos', me.roles.highest.position,
+            '| cargos atuais:', [...member.roles.cache.values()]
+                .map(role => role.name).join(', '));
     }
     const missing = [...wanted.values()]
         .filter(role => !member.roles.cache.has(role.id));
