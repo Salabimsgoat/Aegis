@@ -139,7 +139,8 @@ function rankRows(guild) {
 
 function rankTier(index) {
     if (index === 0) return 'Champion';
-    if (index < 3) return 'Top 3';
+    if (index === 1) return 'Emblemático';
+    if (index === 2) return 'Top 3';
     return 'Veteran';
 }
 
@@ -170,7 +171,8 @@ async function rankEmbed(client, guildId) {
     };
     const summary = [
         tierLine('👑 Champion', [0]),
-        tierLine('🏅 Top 3', [1, 2]),
+        tierLine('💠 Emblemático', [1]),
+        tierLine('🏅 Top 3', [2]),
         tierLine('🎖️ Veteran', [3, 4, 5, 6, 7, 8, 9])
     ].filter(Boolean).join('\n');
     const embed = new EmbedBuilder()
@@ -191,13 +193,14 @@ async function rankEmbed(client, guildId) {
 // o bot edita ela sozinho a cada minuto, mesmo após reiniciar.
 const RANK_ROLES = [
     { tier: 'Champion', name: 'Champion', color: 0xF1C40F },
+    { tier: 'Emblemático', name: 'Emblemático', color: 0x00D4FF },
     { tier: 'Top 3', name: 'Top 3', color: 0xE84393 },
     { tier: 'Veteran', name: 'Veteran', color: 0x7B61FF }
 ];
 
-// Cargos de rank de call: cria Champion/Top 3/Veteran se não
+// Cargos de rank de call: cria Champion/Emblemático/Top 3/Veteran se não
 // existirem e mantém cada usuário só no cargo da posição atual
-// (1º Champion, 2º-3º Top 3, 4º-10º Veteran). Precisa da permissão
+// (1º Champion, 2º Emblemático, 3º Top 3, 4º-10º Veteran). Precisa da permissão
 // Gerenciar cargos e do cargo do Gael acima deles na hierarquia.
 async function syncRankRoles(client, guildId) {
     const guild = client?.guilds?.cache?.get(guildId);

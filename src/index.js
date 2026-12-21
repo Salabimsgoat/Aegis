@@ -68,6 +68,7 @@ registerCommands(client);
 require('./music').registerMusic(client);
 registerLink(client);
 registerAudit(client);
+require('./roles').registerRoles(client);
 
 async function setupGuild(guild) {
     try {
