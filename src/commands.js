@@ -11,6 +11,7 @@ const { CATEGORIES, settingsFor, activeCategories } = require('./audit/core');
 const { autoEnabled, syncSessions, liveSeconds } = require('./voice');
 const { renderRankCardGif, streakFromDays, todaySaoPaulo } = require('./rankcard');
 const music = require('./music');
+const { ensureNamedRole, normalize } = require('./roles');
 
 const commands = [
     new SlashCommandBuilder()
@@ -144,6 +145,16 @@ function rankTier(index) {
     return 'Veteran';
 }
 
+// Cargos de rank cumulativos no topo: 1º Champion+Emblemático+Top 3,
+// 2º Emblemático+Top 3, 3º Top 3, 4º-10º Veteran (sem Veteran nos
+// três primeiros).
+function rankTiers(index) {
+    if (index === 0) return ['Champion', 'Emblemático', 'Top 3'];
+    if (index === 1) return ['Emblemático', 'Top 3'];
+    if (index === 2) return ['Top 3'];
+    return ['Veteran'];
+}
+
 const MEDALS = ['🥇', '🥈', '🥉'];
 
 // Embed no estilo da referência: posição, membro, etiqueta do cargo
@@ -199,8 +210,9 @@ const RANK_ROLES = [
 ];
 
 // Cargos de rank de call: cria Champion/Emblemático/Top 3/Veteran se não
-// existirem e mantém cada usuário só no cargo da posição atual
-// (1º Champion, 2º Emblemático, 3º Top 3, 4º-10º Veteran). Precisa da permissão
+// existirem e mantém os cargos cumulativos da posição atual
+// (1º Champion+Emblemático+Top 3, 2º Emblemático+Top 3, 3º Top 3,
+// 4º-10º Veteran). Precisa da permissão
 // Gerenciar cargos e do cargo do Gael acima deles na hierarquia.
 async function syncRankRoles(client, guildId) {
     const guild = client?.guilds?.cache?.get(guildId);
@@ -211,41 +223,64 @@ async function syncRankRoles(client, guildId) {
         console.error('[RANK] sem permissão Gerenciar cargos em', guild.name);
         return;
     }
+    await guild.roles.fetch().catch(() => null);
     const roles = new Map();
     for (const spec of RANK_ROLES) {
-        let role = guild.roles.cache.find(r => r.name === spec.name);
-        if (!role) {
-            role = await guild.roles.create({
+        const wanted = normalize(spec.name);
+        const role = await ensureNamedRole(guild, me, {
+            label: spec.name,
+            patterns: spec.tier === 'Top 3'
+                ? [/^top ?3$/, /\btop ?3\b/]
+                : spec.tier === 'Emblemático'
+                    ? [/^emblematico$/, /emblematico/, /emblem/]
+                    : [new RegExp('^' + wanted + '$'),
+                        new RegExp(wanted)],
+            createSpec: {
                 name: spec.name,
                 color: spec.color,
-                mentionable: false,
                 reason: 'Cargo de rank de call do Gael'
-            }).catch(error => {
-                console.error('[RANK] criar cargo', spec.name, error.message);
-                return null;
-            });
-        }
+            },
+            logPrefix: '[RANK]'
+        });
         if (role) roles.set(spec.tier, role);
     }
     const rows = rankRows(guildId);
     const wanted = new Map(rows.map((row, index) =>
-        [row.user_id, rankTier(index)]));
-    for (const [userId, tier] of wanted) {
-        const member = guild.members.cache.get(userId)
-            ?? await guild.members.fetch(userId).catch(() => null);
-        if (!member) continue;
+        [row.user_id, rankTiers(index)]));
+    for (const [userId, tiers] of wanted) {
+        const member = await guild.members
+            .fetch({ user: userId, force: true }).catch(() => null);
+        if (!member) {
+            console.error('[RANK] membro', userId,
+                'não encontrado; cargos não sincronizados.');
+            continue;
+        }
         for (const spec of RANK_ROLES) {
             const role = roles.get(spec.tier);
             if (!role) continue;
             const has = member.roles.cache.has(role.id);
-            if (spec.tier === tier && !has) {
-                await member.roles.add(role, 'Rank de call do Gael')
-                    .catch(error => console.error(
-                        '[RANK] adicionar', spec.name, error.message));
-            } else if (spec.tier !== tier && has) {
-                await member.roles.remove(role, 'Rank de call do Gael')
-                    .catch(error => console.error(
-                        '[RANK] remover', spec.name, error.message));
+            if (tiers.includes(spec.tier) && !has) {
+                try {
+                    await member.roles.add(role,
+                        'Rank de call do Gael');
+                    console.log('[RANK] atribuído:', spec.name, 'para',
+                        member.user?.username ?? userId);
+                } catch (error) {
+                    console.error('[RANK] falha ao atribuir', spec.name,
+                        'para', member.user?.username ?? userId + ':',
+                        error.message);
+                }
+            } else if (!tiers.includes(spec.tier) && has) {
+                try {
+                    await member.roles.remove(role,
+                        'Rank de call do Gael');
+                    console.log('[RANK] removido:', spec.name, 'de',
+                        member.user?.username ?? userId);
+                } catch (error) {
+                    console.error('[RANK] falha ao remover', spec.name,
+                        'de', member.user?.username ?? userId + ':',
+                        error.message);
+                }
             }
         }
     }
@@ -254,9 +289,18 @@ async function syncRankRoles(client, guildId) {
         const role = roles.get(spec.tier);
         if (!role) continue;
         for (const member of role.members.values()) {
-            if (wanted.get(member.id) !== spec.tier) {
-                await member.roles.remove(role, 'Rank de call do Gael')
-                    .catch(() => {});
+            if (!(wanted.get(member.id) ?? []).includes(spec.tier)) {
+                try {
+                    await member.roles.remove(role,
+                        'Rank de call do Gael');
+                    console.log('[RANK] removido:', spec.name, 'de',
+                        member.user?.username ?? member.id,
+                        '(fora da faixa do cargo)');
+                } catch (error) {
+                    console.error('[RANK] falha ao remover', spec.name,
+                        'de', member.user?.username ?? member.id + ':',
+                        error.message);
+                }
             }
         }
     }
@@ -291,6 +335,10 @@ async function updateRankBoards(client) {
 
 function registerCommands(client) {
     client.once('clientReady', () => {
+        // Sincroniza cargos de rank já ao ligar (cria Emblemático e
+        // atribui ao 2º colocado sem esperar o primeiro minuto).
+        updateRankBoards(client).catch(error =>
+            console.error('[RANK]', error.message));
         const timer = setInterval(() => {
             updateRankBoards(client).catch(error =>
                 console.error('[RANK]', error.message));

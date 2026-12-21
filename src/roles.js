@@ -3,7 +3,8 @@ const db = require('./database');
 // Salvar e devolver cargos de salabim e mimas no Ꝭĝatum: se um dos
 // dois sair e voltar, o Gael devolve os cargos antigos sozinho.
 // Salabim era adm, Top 3 e fidelis — esses são garantidos pelo nome
-// mesmo sem snapshot anterior.
+// mesmo sem snapshot anterior. Como 2º do rank de voz, ele fica com
+// Emblemático + Top 3 (cumulativo).
 const LEGATUM_ID = '1583160981956202627';
 const SALABIM_ID = '1524775374809202819';
 const MIMAS_ID = '1509917907822317702';
@@ -31,113 +32,260 @@ const loadStmt = db.prepare(
 function normalize(text) {
     return String(text || '')
         .normalize('NFD').replace(/[\u0300-\u036f]/g, '')
-        .toLowerCase().trim();
+        .toLowerCase()
+        .replace(/[^a-z0-9]+/g, ' ')
+        .trim()
+        .replace(/\s+/g, ' ');
 }
 
-function snapshot(member) {
+// Trava simples para restauração e rank não criarem o mesmo cargo
+// duas vezes quando rodam juntos logo após o boot.
+let roleLock = Promise.resolve();
+function withRoleLock(fn) {
+    const run = roleLock.then(fn, fn);
+    roleLock = run.catch(() => {});
+    return run;
+}
+
+async function freshMember(member) {
+    if (!member?.guild || !member?.id) return member;
+    return await member.guild.members
+        .fetch({ user: member.id, force: true })
+        .catch(() => member);
+}
+
+async function snapshot(member, { fetch = true } = {}) {
     if (!member || member.guild.id !== LEGATUM_ID) return;
     if (!TRACKED.includes(member.id)) return;
-    const roleIds = [...member.roles.cache.keys()]
-        .filter(id => id !== member.guild.id);
-    if (!roleIds.length) return; // parcial sem cargos: mantém o salvo
-    saveStmt.run(member.guild.id, member.id,
-        JSON.stringify(roleIds), Date.now());
-    console.log('[CARGOS] snapshot de', member.user?.username ?? member.id,
-        roleIds.length, 'cargos');
+    const fresh = fetch ? await freshMember(member) : member;
+    const current = [...fresh.roles.cache.keys()]
+        .filter(id => id !== fresh.guild.id);
+    // União com o já salvo: o snapshot nunca encolhe a lista, mesmo
+    // se o membro voltar sem cargos ou o evento vier parcial.
+    const saved = loadStmt.get(fresh.guild.id, fresh.id);
+    const union = new Set(current);
+    if (saved) {
+        try {
+            for (const roleId of JSON.parse(saved.role_ids)) {
+                union.add(roleId);
+            }
+        } catch { /* snapshot antigo ilegível: mantém o atual */ }
+    }
+    if (!union.size) return;
+    saveStmt.run(fresh.guild.id, fresh.id,
+        JSON.stringify([...union]), Date.now());
+    console.log('[CARGOS] snapshot de',
+        fresh.user?.username ?? fresh.id, union.size, 'cargos (união)');
 }
 
 async function snapshotTracked(client) {
     const guild = client.guilds.cache.get(LEGATUM_ID);
     if (!guild) return;
     for (const userId of TRACKED) {
-        const member = await guild.members.fetch(userId).catch(() => null);
-        if (member) snapshot(member);
+        const member = await guild.members
+            .fetch({ user: userId, force: true }).catch(() => null);
+        if (member) await snapshot(member, { fetch: false });
     }
 }
 
-function namedRoles(guild, me) {
-    // Cargos antigos do salabim pelo nome: adm, Top 3, fidelis e o
-    // novo Emblemático do 2º lugar do rank.
-    const roles = [...guild.roles.cache.values()]
-        .filter(role => !role.managed && role.id !== guild.id
-            && (!me || role.position < me.roles.highest.position));
+function matchingRoles(guild, patterns) {
+    // Ordem dos padrões = prioridade (exato/palavra antes de trecho);
+    // dentro de cada padrão, cargo mais alto primeiro.
+    const all = [...guild.roles.cache.values()]
+        .filter(role => role.id !== guild.id);
     const found = [];
-    const adm = roles
-        .filter(role => /adm/.test(normalize(role.name)))
-        .sort((a, b) => b.position - a.position)[0];
-    if (adm) found.push(adm);
-    for (const wanted of ['top 3', 'fidelis', 'emblematico']) {
-        const role = roles.find(item => normalize(item.name) === wanted)
-            ?? roles.find(item => normalize(item.name).includes(wanted));
-        if (role && !found.some(item => item.id === role.id)) {
-            found.push(role);
-        }
+    for (const pattern of patterns) {
+        const matches = all
+            .filter(role => pattern.test(normalize(role.name))
+                && !found.some(item => item.id === role.id))
+            .sort((a, b) => b.position - a.position);
+        found.push(...matches);
     }
     return found;
 }
 
-async function restore(member) {
-    if (member.guild.id !== LEGATUM_ID) return;
-    if (!TRACKED.includes(member.id)) return;
-    const guild = member.guild;
+function assignable(role, me) {
+    return role && !role.managed
+        && role.position < me.roles.highest.position;
+}
+
+function logUnassignable(label, candidates, me) {
+    for (const role of candidates) {
+        const reason = role.managed
+            ? 'é cargo gerenciado/integração'
+            : `está na posição ${role.position}, na mesma altura ou `
+                + `acima do topo do Gael (posição `
+                + `${me.roles.highest.position}, cargo `
+                + `"${me.roles.highest.name}")`;
+        console.error('[CARGOS] não devolvi', label + ': cargo',
+            `"${role.name}"`, reason,
+            '— hierarquia do Discord impede o Gael de atribuir.');
+    }
+}
+
+// Procura um cargo pelo nome (busca ampla, normalizada). Se não
+// existir e createSpec for dado, cria. Se existir mas estiver
+// acima/igual ao topo do Gael, loga nome e posições e devolve null
+// (sem fingir sucesso e sem criar duplicado).
+async function ensureNamedRole(guild, me, {
+    label, patterns, createSpec = null, logPrefix = '[CARGOS]'
+}) {
+    return withRoleLock(async () => {
+        await guild.roles.fetch().catch(() => null);
+        const candidates = matchingRoles(guild, patterns);
+        const role = candidates.find(item => assignable(item, me));
+        if (role) return role;
+        if (candidates.length) {
+            if (logPrefix === '[CARGOS]') {
+                logUnassignable(label, candidates, me);
+            } else {
+                for (const item of candidates) {
+                    console.error(logPrefix, 'cargo', `"${item.name}"`,
+                        'posição', item.position,
+                        'não atribuível pelo Gael (topo posição',
+                        me.roles.highest.position + ')');
+                }
+            }
+            return null;
+        }
+        if (!createSpec) {
+            console.error(logPrefix, 'cargo', label,
+                'não encontrado no servidor e não será criado.');
+            return null;
+        }
+        try {
+            const created = await guild.roles.create({
+                name: createSpec.name,
+                color: createSpec.color,
+                hoist: false,
+                mentionable: false,
+                reason: createSpec.reason
+                    || 'Cargo criado pelo Gael'
+            });
+            console.log(logPrefix, 'cargo criado:', created.name,
+                '(posição', created.position + ')');
+            return created;
+        } catch (error) {
+            console.error(logPrefix, 'falha ao criar cargo',
+                createSpec.name + ':', error.message);
+            return null;
+        }
+    });
+}
+
+const SALABIM_ROLES = [
+    {
+        label: 'adm',
+        patterns: [/\badm(inistrador|inistradora|inistracao)?\b/, /adm/],
+        createSpec: null // adm não se cria: só devolve se existir
+    },
+    {
+        label: 'Top 3',
+        patterns: [/\btop ?3\b/],
+        createSpec: null // quem cria é a sincronização do rank
+    },
+    {
+        label: 'fidelis',
+        patterns: [/fidelis/, /fidelidade/],
+        createSpec: {
+            name: 'fidelis',
+            color: 0xC0A062,
+            reason: 'Cargo fidelis do salabim, recriado pelo Gael'
+        }
+    },
+    {
+        label: 'Emblemático',
+        patterns: [/emblematico/, /emblem/],
+        createSpec: {
+            name: 'Emblemático',
+            color: 0x00D4FF,
+            reason: 'Cargo Emblemático do 2º lugar do rank de call'
+        }
+    }
+];
+
+async function restore(rawMember) {
+    if (rawMember.guild.id !== LEGATUM_ID) return;
+    if (!TRACKED.includes(rawMember.id)) return;
+    const guild = rawMember.guild;
+    const member = await freshMember(rawMember);
     const me = guild.members.me
         ?? await guild.members.fetchMe().catch(() => null);
     if (!me?.permissions?.has('ManageRoles')) {
-        console.error('[CARGOS] sem Gerenciar cargos em', guild.name);
+        console.error('[CARGOS] sem Gerenciar cargos em', guild.name,
+            '— nada devolvido para',
+            member.user?.username ?? member.id);
         return;
     }
     await guild.roles.fetch().catch(() => null);
     const wanted = new Map();
     const saved = loadStmt.get(guild.id, member.id);
     if (saved) {
-        for (const roleId of JSON.parse(saved.role_ids)) {
+        let savedIds = [];
+        try { savedIds = JSON.parse(saved.role_ids); } catch { savedIds = []; }
+        for (const roleId of savedIds) {
             const role = guild.roles.cache.get(roleId);
-            if (role && !role.managed
-                && role.position < me.roles.highest.position) {
+            if (!role) {
+                console.error('[CARGOS] cargo salvo', roleId,
+                    'não existe mais no servidor; ignorado.');
+            } else if (!assignable(role, me)) {
+                logUnassignable(`"${role.name}" (salvo)`, [role], me);
+            } else {
                 wanted.set(role.id, role);
             }
         }
     }
     if (member.id === SALABIM_ID) {
-        for (const role of namedRoles(guild, me)) {
-            wanted.set(role.id, role);
+        for (const spec of SALABIM_ROLES) {
+            const role = await ensureNamedRole(guild, me, spec);
+            if (role) wanted.set(role.id, role);
         }
-        const candidates = [...guild.roles.cache.values()]
-            .filter(role => /adm|fidelis|emblem|top 3/.test(
-                normalize(role.name)))
-            .map(role => `${role.name}(pos ${role.position}`
-                + `${role.managed ? ', gerenciado' : ''})`)
-            .join(', ');
-        console.log('[CARGOS] candidatos do salabim:', candidates,
-            '| topo do Gael pos', me.roles.highest.position,
+        console.log('[CARGOS] salabim: topo do Gael posição',
+            me.roles.highest.position,
+            `("${me.roles.highest.name}")`,
             '| cargos atuais:', [...member.roles.cache.values()]
-                .map(role => role.name).join(', '));
+                .map(role => role.name).join(', ') || 'nenhum');
     }
-    const missing = [...wanted.values()]
-        .filter(role => !member.roles.cache.has(role.id));
-    if (!missing.length) {
-        console.log('[CARGOS] nada a devolver para',
+    // Um a um, com log individual: uma falha não derruba os outros.
+    let returned = 0;
+    for (const role of wanted.values()) {
+        if (member.roles.cache.has(role.id)) {
+            console.log('[CARGOS] já tem:', role.name, '—',
+                member.user?.username ?? member.id);
+            continue;
+        }
+        try {
+            await member.roles.add(role,
+                'Gael devolvendo os cargos antigos');
+            returned += 1;
+            console.log('[CARGOS] devolvido:', role.name, 'para',
+                member.user?.username ?? member.id);
+        } catch (error) {
+            console.error('[CARGOS] falha ao devolver', role.name,
+                'para', member.user?.username ?? member.id + ':',
+                error.message);
+        }
+    }
+    if (!returned) {
+        console.log('[CARGOS] nada novo devolvido para',
             member.user?.username ?? member.id);
-        return;
     }
-    await member.roles.add(missing,
-        'Gael devolvendo os cargos antigos')
-        .then(() => console.log('[CARGOS] devolvidos',
-            missing.map(role => role.name).join(', '), 'para',
-            member.user?.username ?? member.id))
-        .catch(error => console.error('[CARGOS] devolver', error.message));
 }
 
 function registerRoles(client) {
     client.on('guildMemberRemove', member => {
-        snapshot(member);
+        // Saiu do servidor: fetch não funciona mais; usa o evento
+        // (união protege o que já estava salvo).
+        snapshot(member, { fetch: false }).catch(error =>
+            console.error('[CARGOS]', error.message));
     });
     client.on('guildMemberAdd', member => {
         restore(member).catch(error =>
             console.error('[CARGOS]', error.message));
     });
     client.on('guildMemberUpdate', (oldMember, newMember) => {
-        snapshot(newMember);
+        snapshot(newMember).catch(error =>
+            console.error('[CARGOS]', error.message));
     });
     client.once('clientReady', async () => {
         // Se salabim/mimas já estiverem no servidor quando o bot
@@ -145,9 +293,11 @@ function registerRoles(client) {
         const guild = client.guilds.cache.get(LEGATUM_ID);
         if (guild) {
             for (const userId of TRACKED) {
-                const member = await guild.members.fetch(userId)
+                const member = await guild.members
+                    .fetch({ user: userId, force: true })
                     .catch(() => null);
-                if (member) await restore(member).catch(() => {});
+                if (member) await restore(member).catch(error =>
+                    console.error('[CARGOS]', error.message));
             }
         }
         snapshotTracked(client).catch(() => {});
@@ -156,4 +306,4 @@ function registerRoles(client) {
     });
 }
 
-module.exports = { registerRoles };
+module.exports = { registerRoles, ensureNamedRole, normalize };
